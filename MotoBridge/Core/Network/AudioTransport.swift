@@ -12,6 +12,11 @@ enum TransportMode: String, CaseIterable, Identifiable {
     /// cualquiera —iPhone por el canal que funcione, Android por WiFi— sin tener
     /// que elegir. Es el modo recomendado por defecto.
     case gateway = "Auto (todos)"
+    /// Relay por internet. Corre en paralelo con los otros y NO se elige como modo
+    /// (ver `selectable`); se activa con "Conectar por internet" en Ajustes.
+    case internet = "Internet"
+    /// Modos que el usuario puede elegir en el selector.
+    static let selectable: [TransportMode] = [.apple, .universal, .gateway]
 
     var id: String { rawValue }
 
@@ -21,6 +26,7 @@ enum TransportMode: String, CaseIterable, Identifiable {
         case .apple: return "Apple"
         case .universal: return "Android"
         case .gateway: return "Auto"
+        case .internet: return "Internet"
         }
     }
 
@@ -32,6 +38,8 @@ enum TransportMode: String, CaseIterable, Identifiable {
             return "Solo por red local (iPhone↔Android o iPhone↔iPhone). Todos en la misma WiFi/hotspot."
         case .gateway:
             return "Recomendado. Conecta con cualquiera a la vez: iPhones por el mejor canal y Android por WiFi. Todos en la misma WiFi/hotspot para incluir Android."
+        case .internet:
+            return "Relay por internet (prueba, sin cifrado de extremo a extremo). Se activa en Ajustes y corre junto a la red local."
         }
     }
 }

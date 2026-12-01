@@ -3,6 +3,10 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Sin publicar]
+### Internet (prueba, solo iOS)
+- Nuevo transporte `InternetTransport` hacia un relay UDP propio (`docs/INTERNET_RELAY.md`). Ajustes: "Conectar por internet" (apagado por defecto), servidor `host:puerto` y código de grupo; estado y latencia en pantalla; reconexión automática al cambiar WiFi/datos.
+- Corre en paralelo con la red local. Sin voz duplicada: si un rider se oye por la red local (presencia ≤ 3 s) se descarta su audio de internet (regla R).
+- Límites: sin cifrado de extremo a extremo (el relay ve el audio en claro); Android y Mac quedan para después; no probado con dos iPhones reales.
 ### Nombre único del rider
 - Nombre por defecto `iPhone-XXXX` / `iPad-XXXX` / `Mac-XXXX` / `Android-XXXX` (XXXX del UID de la app) y sufijo automático si otro peer repite el nombre. Se usa en Multipeer, Bonjour/UDP, presencia, mensajes privados, pickup, radar, reloj y Mac Relay.
 - Pregunta "¿Cuál es tu nombre?" al primer arranque (máximo 2 veces, no bloquea el audio); editable en Ajustes ("Mi nombre"). Apps viejas siguen mostrando nombres repetidos.

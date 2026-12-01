@@ -26,3 +26,6 @@ node_modules/
 # Xcode: datos de usuario (no versionar), pero SÍ el .xcodeproj para Xcode Cloud
 *.xcodeproj/**/xcuserdata/
 *.xcodeproj/project.xcworkspace/xcuserdata/
+
+# Relay: IDs de AWS locales
+server/relay/deploy/.state.env

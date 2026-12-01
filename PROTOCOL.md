@@ -116,6 +116,7 @@ Un receptor válido:
 - **Sin cifrado por ahora:** el modo Universal envía audio en claro por la red local. Para producción se recomienda añadir cifrado (p. ej. DTLS) en una versión futura del protocolo (subir `version`).
 - **Hotspot con aislamiento de clientes:** algunos hotspots aíslan a los clientes entre sí y bloquean el tráfico UDP directo. En ese caso, usar un WiFi compartido normal o el modo Apple entre dispositivos Apple.
 - **NAT/redes distintas:** este protocolo es para **red local**. Comunicación entre redes distintas (por internet) requeriría un servidor de señalización + TURN (fase futura, p. ej. WebRTC).
+- **Internet (prueba):** relay UDP propio en AWS, ver `docs/INTERNET_RELAY.md` (tipos de control 0x20..0x26 y RELAY 0x02 solo entre la app y el relay).
 
 ---
 

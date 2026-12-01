@@ -31,6 +31,8 @@ final class NetworkBridgeController: ObservableObject {
     /// Segundo transporte, SOLO en modo gateway: el Universal (Android/WiFi).
     /// En gateway corren los dos a la vez y este objeto traduce entre ambos.
     private var gatewayTransport: AudioTransport?
+    /// Transporte por internet (relay). Independiente del modo; corre en paralelo.
+    private var internetTransport: InternetTransport?
 
     /// Modo de transporte. No se puede cambiar mientras el bridge corre.
     /// Por defecto Auto (.gateway): corre Apple + Universal a la vez, así conecta
@@ -248,7 +250,160 @@ final class NetworkBridgeController: ObservableObject {
     }
 
     /// Nombres de riders ya conectados (para notificar solo los nuevos).
-    private var knownPeerNames = Set<String>()
+    private var localPeerNames = Set<String>()
+    private var internetPeerNames = Set<String>()
+    private var knownPeerNames: Set<String> { localPeerNames.union(internetPeerNames) }
+
+    // MARK: - Internet (relay)
+    /// "Conectar por internet": apagado por defecto. Sin cifrado de extremo a extremo.
+    @Published var internetEnabled: Bool = (UserDefaults.standard.object(forKey: "internetEnabled") as? Bool) ?? false {
+        didSet {
+            UserDefaults.standard.set(internetEnabled, forKey: "internetEnabled")
+            applyInternetTransport()
+        }
+    }
+    @Published var internetServer: String = UserDefaults.standard.string(forKey: "internetServer") ?? "" {
+        didSet {
+            UserDefaults.standard.set(internetServer, forKey: "internetServer")
+            scheduleInternetApply()
+        }
+    }
+    @Published var internetGroupCode: String = UserDefaults.standard.string(forKey: "internetGroupCode") ?? "" {
+        didSet {
+            UserDefaults.standard.set(internetGroupCode, forKey: "internetGroupCode")
+            scheduleInternetApply()
+        }
+    }
+    @Published private(set) var internetState: TransportState = .notConnected
+    @Published private(set) var internetLatencyMs: Int?
+    @Published private(set) var internetPeers: [TransportPeer] = []
+    /// Paquetes de internet descartados porque ese rider se oye por la red local (regla R).
+    @Published private(set) var internetDuplicatesDropped: Int = 0
+    @Published private(set) var internetStatusText: String = ""
+    private var internetCodeInvalid = false
+    private var internetApplyWork: DispatchWorkItem?
+    /// Orígenes oídos por la red local (regla R: la malla local gana).
+    private let localOrigins = LocalOriginTracker()
+    private var internetNeighborIds = Set<String>()
+    private let internetNeighborLock = NSLock()
+
+    /// Cambios de texto en Ajustes: esperar a que el usuario termine de escribir
+    /// para no registrar con un código a medias (el relay limita los REGISTER).
+    private func scheduleInternetApply() {
+        internetApplyWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.applyInternetTransport() }
+        internetApplyWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+
+    private func applyInternetTransport() {
+        internetApplyWork?.cancel()
+        internetTransport?.stop()
+        internetTransport = nil
+        internetCodeInvalid = false
+        internetState = .notConnected
+        internetLatencyMs = nil
+        internetPeers = []
+        internetPeerNames = []
+        setInternetNeighborIds([])
+        localOrigins.removeAll()
+        let code = internetGroupCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if internetEnabled, let ep = InternetEndpoint.parse(internetServer), !code.isEmpty {
+            let t = InternetTransport(host: ep.host, port: ep.port, group: code,
+                                      originId: mesh.localOriginId)
+            wireInternetTransport(t)
+            internetTransport = t
+            if isRunning { t.start() }
+        }
+        refreshInternetStatus()
+    }
+
+    private func refreshInternetStatus() {
+        guard internetEnabled else { internetStatusText = ""; return }
+        if internetTransport == nil {
+            internetStatusText = "Internet: falta servidor (host:puerto) o código"
+        } else if internetCodeInvalid {
+            internetStatusText = "Internet: Código no válido"
+        } else if !isRunning {
+            internetStatusText = "Internet: se conecta al iniciar el bridge"
+        } else {
+            switch internetState {
+            case .connected:
+                var t = "Internet: Conectado"
+                if let ms = internetLatencyMs { t += " · \(ms) ms" }
+                t += " · \(internetPeers.count) rider\(internetPeers.count == 1 ? "" : "s")"
+                internetStatusText = t
+            case .connecting: internetStatusText = "Internet: Conectando…"
+            case .notConnected: internetStatusText = "Internet: Sin conexión"
+            }
+        }
+    }
+
+    private func setInternetNeighborIds(_ ids: Set<String>) {
+        internetNeighborLock.lock(); internetNeighborIds = ids; internetNeighborLock.unlock()
+        syncNeighbors()
+    }
+
+    private func noteInternetNeighbor(_ id: String) {
+        internetNeighborLock.lock()
+        let isNew = internetNeighborIds.insert(id).inserted
+        internetNeighborLock.unlock()
+        if isNew { syncNeighbors() }
+    }
+
+    private func wireInternetTransport(_ t: InternetTransport) {
+        t.onAudioData = { [weak self] data, neighborId in
+            guard let self else { return }
+            // Regla R: si ese rider se oye por la red local, el camino internet se descarta.
+            if let origin = UInt32(neighborId.dropFirst(2), radix: 16),
+               self.localOrigins.isActiveLocal(origin: origin) {
+                DispatchQueue.main.async { self.internetDuplicatesDropped += 1 }
+                return
+            }
+            if self.meshEnabled {
+                // Dedupe por originId+packetId; lo de internet nunca se reenvía (sin puente).
+                guard let incoming = self.mesh.processIncoming(data), incoming.isNew else { return }
+                self.playChanneled(incoming.payload, hops: incoming.hops, neighborId: neighborId)
+            } else {
+                self.playChanneled(data, hops: 0, neighborId: neighborId)
+            }
+        }
+        t.onStateChange = { [weak self] s in
+            guard let self else { return }
+            self.internetState = s
+            self.refreshInternetStatus()
+        }
+        t.onLatency = { [weak self] ms in
+            guard let self else { return }
+            self.internetLatencyMs = ms
+            self.refreshInternetStatus()
+        }
+        t.onInvalidGroup = { [weak self] in
+            guard let self else { return }
+            self.internetCodeInvalid = true
+            self.refreshInternetStatus()
+        }
+        t.onPeersChange = { [weak self] _, connected in
+            guard let self else { return }
+            let names = Set(connected.map { $0.name })
+            let added = names.subtracting(self.knownPeerNames)
+            if !added.isEmpty, !self.knownPeerNames.isEmpty { self.playChime(.connected) }
+            for rider in added { self.notifyRiderConnected(rider) }
+            if self.autoIntercom, self.knownPeerNames.isEmpty, !names.isEmpty {
+                self.setTransmitting(true)
+            }
+            self.internetPeerNames = names
+            self.internetPeers = connected
+            if connected.isEmpty { self.setInternetNeighborIds([]) }
+            self.refreshInternetStatus()
+        }
+        t.onEvent = { [weak self] line in
+            DispatchQueue.main.async {
+                self?.events.insert("[Internet] " + line, at: 0)
+                if let count = self?.events.count, count > 12 { self?.events.removeLast() }
+            }
+        }
+    }
 
     /// Modo llamada (CallKit): trata el bridge como una llamada real para activar
     /// el micrófono HFP de intercoms como el FreedConn. Al activarlo, iOS muestra
@@ -554,6 +709,8 @@ final class NetworkBridgeController: ObservableObject {
             return "Buscando riders… Todos deben estar en la MISMA red WiFi (o el mismo hotspot) y en modo Android, con el bridge iniciado."
         case .gateway:
             return "Modo Puente activo. El Android debe estar en tu misma WiFi/hotspot; los demás iPhones en modo Apple. Todos con el bridge iniciado."
+        case .internet:
+            return ""   // no es un modo elegible; corre en paralelo
         }
     }
 
@@ -607,6 +764,7 @@ final class NetworkBridgeController: ObservableObject {
             self.transport.sendAudio(toSend)
             // En modo puente, mi voz también sale por el otro transporte (Android).
             self.gatewayTransport?.sendAudio(toSend)
+            self.internetTransport?.sendAudio(toSend)
             DispatchQueue.main.async {
                 self.packetsSent += 1
                 if self.packetsSent % 20 == 1 {
@@ -694,6 +852,7 @@ final class NetworkBridgeController: ObservableObject {
         // Armar los transportes según el modo guardado (por defecto Auto =
         // Apple + Universal a la vez). Debe ir tras wireTransport inicial.
         applyModeTransports()
+        applyInternetTransport()
         peer.autoConnect = peerAutoConnect   // aplicar modo manual/auto guardado
         peer.onPickup = { [weak self] name in self?.handlePickup(from: name) }
         // Al volver a primer plano, el descubrimiento automático debe seguir activo.
@@ -894,7 +1053,10 @@ final class NetworkBridgeController: ObservableObject {
     private var gatewayNeighborIds = Set<String>()
     private var presenceOversizeCount = 0
     private func syncNeighbors() {
-        capabilities.retainNeighbors(primaryNeighborIds.union(gatewayNeighborIds))
+        internetNeighborLock.lock()
+        let internetIds = internetNeighborIds
+        internetNeighborLock.unlock()
+        capabilities.retainNeighbors(primaryNeighborIds.union(gatewayNeighborIds).union(internetIds))
     }
     /// Emite un latido de presencia para que el radar de los demás nos vea.
     /// Payload: "<nombre>[\nALT=<m>\nBAT=<%>]\nPV=2\nID=<8 hex>\nCAP=<tokens>".
@@ -917,6 +1079,7 @@ final class NetworkBridgeController: ObservableObject {
         let toSend = meshEnabled ? mesh.wrapOutgoing(channeled) : channeled
         transport.sendAudio(toSend)
         gatewayTransport?.sendAudio(toSend)   // modo puente: también al lado Android
+        internetTransport?.sendAudio(toSend)
     }
 
     /// Arranca el latido periódico y la limpieza del radar.
@@ -1062,6 +1225,7 @@ final class NetworkBridgeController: ObservableObject {
         let channeled = VoiceChannel.wrapSubgroup(payload, targets: targets, isText: true)
         let toSend = meshEnabled ? mesh.wrapOutgoing(channeled) : channeled
         transport.sendAudio(toSend)
+        internetTransport?.sendAudio(toSend)
         let u = AVSpeechUtterance(string: "Mensaje enviado al grupo \(name)")
         u.voice = AVSpeechSynthesisVoice(language: "es-MX")
         DispatchQueue.main.async { self.speech.speak(u) }
@@ -1081,6 +1245,7 @@ final class NetworkBridgeController: ObservableObject {
         let toSend = meshEnabled ? mesh.wrapOutgoing(channeled) : channeled
         transport.sendAudio(toSend)
         gatewayTransport?.sendAudio(toSend)
+        internetTransport?.sendAudio(toSend)
         // Reiniciar estado de entrega: esperamos los acuses de recibo.
         DispatchQueue.main.async {
             self.lastMessageDeliveredTo = []
@@ -1102,6 +1267,7 @@ final class NetworkBridgeController: ObservableObject {
         let toSend = meshEnabled ? mesh.wrapOutgoing(channeled) : channeled
         transport.sendAudio(toSend)
         gatewayTransport?.sendAudio(toSend)
+        internetTransport?.sendAudio(toSend)
     }
 
     /// Procesa un acuse de recibo recibido: marca que ese rider recibió el mensaje.
@@ -1186,7 +1352,7 @@ final class NetworkBridgeController: ObservableObject {
                 if self.autoIntercom, self.knownPeerNames.isEmpty, !newNames.isEmpty {
                     self.setTransmitting(true)
                 }
-                self.knownPeerNames = newNames
+                self.localPeerNames = newNames
                 self.primaryNeighborIds = Set(connected.map { $0.id })
                 self.syncNeighbors()
                 self.discoveredPeers = discovered
@@ -1203,7 +1369,9 @@ final class NetworkBridgeController: ObservableObject {
                 // latido de presencia aún no llegue. El presence refina los saltos.
                 for peer in connected { self.noteRiderSeen(peer.name, hops: 0) }
                 // Quitar del radar los que ya no están conectados.
-                self.riderSignals.removeAll { sig in !newNames.contains(sig.name) }
+                self.riderSignals.removeAll { sig in
+                    !newNames.contains(sig.name) && !self.internetPeerNames.contains(sig.name)
+                }
             }
         }
         t.onEvent = { [weak self] line in
@@ -1270,6 +1438,11 @@ final class NetworkBridgeController: ObservableObject {
             switch PresenceCodec.parse(msg.audio) {
             case .ok(let info):
                 if !neighborId.isEmpty {
+                    if neighborId.hasPrefix("i:") {
+                        noteInternetNeighbor(neighborId)
+                    } else if let origin = info.originId {
+                        localOrigins.noteLocalPresence(origin: origin)   // regla R
+                    }
                     capabilities.update(neighborId: neighborId, parsed: info, direct: hops == 0)
                 }
                 if info.isLegacy { LegacyPeerCounter.shared.noteLegacy(name: info.name) }
@@ -1375,6 +1548,8 @@ final class NetworkBridgeController: ObservableObject {
             // Auto: Multipeer (Apple) + Universal (WiFi) a la vez.
             transport = peer
             gatewayTransport = LocalNetworkTransport()
+        case .internet:
+            transport = peer   // no elegible (TransportMode.selectable); por seguridad
         }
         wireTransport(transport)
         if let gw = gatewayTransport { wireGatewayTransport(gw) }
@@ -1416,6 +1591,8 @@ final class NetworkBridgeController: ObservableObject {
         // El descubrimiento de red arranca de inmediato (barato y seguro en main).
         transport.start()
         gatewayTransport?.start()   // modo puente: también el lado Android/WiFi
+        internetTransport?.start()
+        refreshInternetStatus()
         isScanning = peer.isScanning  // reflejar si el escaneo arrancó (auto) o no (manual)
         remoteControl.start()   // escuchar botones del intercom (Hysnox)
         startPresenceTimer()    // radar: latido de presencia
@@ -1698,9 +1875,14 @@ final class NetworkBridgeController: ObservableObject {
         stopFocusTimer()
         audioFocus = .music
         setTransmitting(false)
-        knownPeerNames.removeAll()
+        localPeerNames.removeAll()
+        internetPeerNames.removeAll()
         transport.stop()
         gatewayTransport?.stop()   // modo puente: parar también el lado Android
+        internetTransport?.stop()
+        internetPeers = []
+        internetLatencyMs = nil
+        refreshInternetStatus()
         if useCallKit {
             CallKitManager.shared.endCall()
         }

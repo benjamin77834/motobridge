@@ -1,0 +1,23 @@
+[Unit]
+Description=Mono Bridge UDP relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=relay
+Group=relay
+Environment=RELAY_PORT=47800
+Environment=RELAY_GROUPS_FILE=/etc/monobridge-relay/groups.conf
+ExecStart=/usr/bin/python3 /opt/monobridge-relay/relay.py
+Restart=always
+RestartSec=2
+MemoryMax=64M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadOnlyPaths=/etc/monobridge-relay
+
+[Install]
+WantedBy=multi-user.target

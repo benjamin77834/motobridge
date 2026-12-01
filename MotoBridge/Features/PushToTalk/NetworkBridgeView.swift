@@ -327,6 +327,20 @@ struct NetworkBridgeView: View {
         }
     }
 
+    private var internetStatusColor: Color {
+        switch controller.internetState {
+        case .connected: return .green
+        case .connecting: return .yellow
+        case .notConnected: return .red
+        }
+    }
+    private var internetStatusRow: some View {
+        HStack(spacing: 8) {
+            Circle().fill(internetStatusColor).frame(width: 10, height: 10)
+            Text(controller.internetStatusText)
+                .font(.caption.weight(.semibold))
+        }
+    }
     private var statusCard: some View {
         VStack(spacing: 16) {
             // Banner de estado grande y de alto contraste (legible en moto).
@@ -349,6 +363,7 @@ struct NetworkBridgeView: View {
             .padding()
             .background(statusColor.opacity(0.18))
             .clipShape(RoundedRectangle(cornerRadius: 16))
+            if controller.internetEnabled { internetStatusRow.frame(maxWidth: .infinity, alignment: .leading) }
 
             // Consejo de conexión cuando el bridge corre pero nadie se ha unido.
             if !controller.connectionHint.isEmpty {
@@ -865,7 +880,7 @@ struct NetworkBridgeView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("2. Modo de conexión").font(.headline)
             HStack(spacing: 8) {
-                ForEach(TransportMode.allCases) { m in
+                ForEach(TransportMode.selectable) { m in
                     Button {
                         controller.setMode(m)
                     } label: {
@@ -1051,6 +1066,26 @@ struct NetworkBridgeView: View {
                     .font(.subheadline)
             }
             .tint(.green)
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $controller.internetEnabled) {
+                    Text("Conectar por internet")
+                        .font(.subheadline)
+                }
+                .tint(.green)
+                TextField("Servidor (host:puerto)", text: $controller.internetServer)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .disabled(!controller.internetEnabled)
+                SecureField("Código de grupo", text: $controller.internetGroupCode)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .disabled(!controller.internetEnabled)
+                if controller.internetEnabled { internetStatusRow }
+                Text("Sin cifrado de extremo a extremo (prueba)")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
 
             // Push-to-talk con gesto.
             // Botón CIRCULAR VERDE grande de hablar. Mantener para transmitir.

@@ -1,0 +1,70 @@
+# Mono Bridge por internet (relay UDP)
+
+Prueba pequeña para 2 a 6 personas lejos una de otra. Un servidor de reenvío en AWS (mx-central-1) recibe los paquetes de cada rider y los reenvía a los demás del mismo grupo. Código en `server/relay/`.
+
+## Arquitectura
+- Instancia EC2 `t4g.nano` (Amazon Linux 2023 arm64) con Elastic IP, encendida siempre.
+- Servicio systemd `monobridge-relay` (Python 3 stdlib, usuario `relay` sin shell, `Restart=always`).
+- Security group: solo UDP 47800 abierto a internet y SSH (22/tcp) a una sola IP /32 (la del operador al aprovisionar).
+- Los códigos de grupo válidos están en `/etc/monobridge-relay/groups.conf` **en el servidor** (no en el repo). Se recarga solo cuando cambia el archivo.
+- Todo lleva el tag `Project=monobridge-prueba`.
+
+## Protocolo cliente ↔ relay
+UDP, big-endian. Cabecera de 4 bytes como PROTOCOL.md §4: `0x4D`, `0x01`, `type`, `0x00`.
+
+| type | nombre | dirección | payload |
+|---|---|---|---|
+| 0x20 | REGISTER | C→S | `u8 len + grupo`, `u8 len + uid`, `u8 len + nombre` (UTF-8, cada len ≤ 64) |
+| 0x21 | REGISTER_OK | S→C | `u8 miembros` |
+| 0x22 | REJECT | S→C | `u8 motivo`: 1 grupo no válido, 2 mal formado, 3 grupo lleno, 4 límite de tasa, 5 no registrado |
+| 0x23 | PING | C→S | `u64 t_ms` (se devuelve igual). Es también el keepalive |
+| 0x24 | PONG | S→C | `u64 t_ms` + `u8 n` + n×(`u8 len + nombre`) = roster sin el receptor |
+| 0x25 | ROSTER | S→grupo | `u8 n` + n×(`u8 len + nombre`), cuando alguien entra o sale |
+| 0x26 | BYE | C→S | vacío |
+| 0x02 | RELAY | C↔S | `u32 originId`, `u32 packetId`, `data` (los bytes de `AudioTransport.sendAudio`). Se reenvía sin cambios a los demás miembros, no al emisor |
+
+Reglas del servidor: RELAY de 12 a 1200 bytes; 100 paquetes/s por miembro (ráfaga 200); REGISTER máx. 10/min por IP; REJECT máx. 20/min por IP (no amplifica); 6 miembros por grupo, 64 en total; un miembro sin tráfico 30 s se elimina; el cliente manda PING cada 5 s. Un paquete de una dirección no registrada recibe REJECT 5. Los logs solo guardan los 4 primeros caracteres del SHA-256 del código.
+
+## Regla R (sin voz duplicada)
+Si otro rider llega por red local e internet a la vez, se oye solo el camino local. El receptor marca un origen como activo local si su última presencia local tiene ≤ 3 s; los paquetes de internet de ese origen se descartan. Si el local se cae, hay un hueco de hasta 3 s antes de que el audio pase por internet.
+
+## Operación
+Los comandos usan la región `mx-central-1`. Los IDs están en `server/relay/deploy/.state.env` (no versionado).
+
+- **Desplegar de cero:** `server/relay/deploy/provision.sh` y luego `server/relay/deploy/deploy.sh`.
+- **Actualizar el código del relay:** `deploy.sh` otra vez (no cambia el código de grupo existente).
+- **Ver logs:** `ssh -i <llave> ec2-user@<IP> 'sudo journalctl -u monobridge-relay -f'`
+- **Estado:** `ssh ... 'systemctl is-active monobridge-relay'`
+- **Reiniciar servicio:** `ssh ... 'sudo systemctl restart monobridge-relay'`
+- **Reiniciar la instancia:** `aws ec2 reboot-instances --region mx-central-1 --instance-ids <id>`. El servicio arranca solo.
+- **Ver el código de grupo:** `ssh ... 'sudo cat /etc/monobridge-relay/groups.conf'`
+- **Rotar el código:** editar ese archivo por SSH (una línea por código, mínimo 16 caracteres). Se recarga en ≤ 10 s. Los riders conectados con el código viejo quedan expulsados al expirar.
+- **Apagar:** `aws ec2 stop-instances --region mx-central-1 --instance-ids <id>`. Con la instancia detenida el Elastic IP sigue cobrando (IPv4 pública) y el disco también. Para volver: `start-instances`; la IP se conserva.
+
+### Borrar todo
+`server/relay/deploy/teardown.sh` (pide escribir `BORRAR`). Equivalente paso a paso:
+```
+aws ec2 terminate-instances --region mx-central-1 --instance-ids <instancia>
+aws ec2 wait instance-terminated --region mx-central-1 --instance-ids <instancia>
+aws ec2 disassociate-address --region mx-central-1 --association-id <assoc>   # si sigue asociada
+aws ec2 release-address --region mx-central-1 --allocation-id <eipalloc>
+aws ec2 delete-security-group --region mx-central-1 --group-id <sg>
+aws ec2 delete-key-pair --region mx-central-1 --key-name monkey2             # solo si lo importó provision.sh
+```
+El archivo `.pem` local no se toca.
+
+## Costo estimado
+Aproximadamente 8 USD al mes: instancia ~3.0, IPv4 pública ~3.7, disco EBS ~0.7. El tráfico de una prueba de 2 personas es despreciable.
+
+## Límites
+- **Sin cifrado de extremo a extremo.** El relay ve el audio en claro y el tráfico viaja sin cifrar. El spec `audio-encryption` lo cubre después.
+- El código de grupo es la única autenticación y viaja en claro en el REGISTER.
+- Android y Mac quedan para después.
+- Sin puente: lo que llega por internet no se reenvía a la red local ni al revés.
+## App iOS
+- **Ajustes** (pantalla principal del bridge): "Conectar por internet" (apagado por defecto), "Servidor (host:puerto)" y "Código de grupo". Se guardan en UserDefaults (`internetEnabled`, `internetServer`, `internetGroupCode`). Los cambios de texto se aplican 1 s después de dejar de escribir, para no registrar con un código a medias.
+- **Estado**: punto verde/amarillo/rojo y texto ("Internet: Conectado · 48 ms · 1 rider", "Conectando…", "Código no válido", "Sin conexión"). La latencia es el RTT del PING/PONG suavizado; es aproximada.
+- **Paralelo**: el transporte Internet no es un `TransportMode` elegible. Envía lo mismo que la red local y no reenvía nada entre ambos caminos.
+- **Reconexión**: `NWPathMonitor` detecta el cambio WiFi↔datos, abre otro socket y se registra de inmediato (el relay mueve al miembro por su uid). Sin respuesta en 15 s también reconstruye. Un código inválido (REJECT 1) detiene los reintentos; grupo lleno o límite de tasa reintenta con espera de 5 a 30 s.
+- **Decisión de deduplicación (regla R, "la malla local gana por origen")**: cada presencia local marca su `originId` como activo local durante 3 s. El audio que llega por internet con ese `originId` se descarta (contador `internetDuplicatesDropped`). No se usa `packetId` entre caminos porque el formato local sin malla no lo lleva y cambiarlo rompería Android y versiones viejas; tampoco se prefiere internet porque suma latencia y gasta datos. Costo aceptado: si el camino local se cae, hay un hueco de hasta 3 s antes de que suene el de internet. Con la malla encendida, el audio de internet pasa además por el dedupe `originId+packetId` existente.
+- **Límites**: sin cifrado de extremo a extremo (el relay ve el audio en claro; el spec `audio-encryption` lo cubre después). Android y Mac quedan para después. Un rider local con B e internet con C no hace de puente entre B y C. Probado solo con pruebas unitarias y compilación; no con dos iPhones reales.
