@@ -43,12 +43,36 @@ final class PeerBridgeSession: NSObject, ObservableObject {
     /// ¿Debo invitar yo a este peer? Determinista y simétrico: invita el de UID
     /// menor, el otro espera. Si el otro no manda UID (versión vieja), cae al nombre.
     static func shouldInvite(myName: String, otherName: String, otherUID: String?) -> Bool {
-        if let otherUID, !otherUID.isEmpty { return deviceUID < otherUID }
-        return myName <= otherName
+        MultipeerInvitePolicy.shouldInvite(myUID: deviceUID, myName: myName,
+                                           otherName: otherName, otherUID: otherUID)
     }
 
-    /// UID de cada peer descubierto (para reinvitar con el mismo criterio).
+    /// Nombre efectivo (con el que se crea el MCPeerID). Sirve para saber si un
+    /// cambio de nombre pendiente es real antes de recrear la sesión.
+    static func currentDisplayName() -> String {
+        let name = RiderName.current(prefix: devicePrefix, uid: deviceUID)
+        let safe = String(name.prefix(60))
+        return safe.isEmpty ? "Rider" : safe
+    }
+
+    // Estado por peer. Todo se toca solo en el hilo principal.
+    /// UID de cada peer descubierto (para decidir quién invita).
     private var peerUIDs: [MCPeerID: String] = [:]
+    private var discoveredAt: [MCPeerID: Date] = [:]
+    private var inviteSentAt: [MCPeerID: Date] = [:]
+    private var failures: [MCPeerID: Int] = [:]
+    private var attemptWork: [MCPeerID: DispatchWorkItem] = [:]
+    /// Peers a los que hay una invitación nuestra en curso (se lee desde el hilo
+    /// del delegate al recibir una invitación cruzada).
+    private var outbound = Set<MCPeerID>()
+    private let outboundLock = NSLock()
+    private func setOutbound(_ p: MCPeerID, _ on: Bool) {
+        outboundLock.lock(); if on { outbound.insert(p) } else { outbound.remove(p) }; outboundLock.unlock()
+    }
+    private func isOutbound(_ p: MCPeerID) -> Bool {
+        outboundLock.lock(); defer { outboundLock.unlock() }
+        return outbound.contains(p)
+    }
 
     /// Máximo de riders en el grupo (común con Android). El anfitrión cuenta,
     /// así que son hasta MAX_PEERS conexiones = MAX_PEERS+1 personas... limitamos
@@ -71,13 +95,25 @@ final class PeerBridgeSession: NSObject, ObservableObject {
     /// descubierto para conectarse a él (modo manual).
     /// `pickup` (opcional) viaja como contexto de la invitación: es el aviso
     /// "X quiere conectarse". Los peers viejos ignoran el contexto.
+    ///
+    /// Con ambos en automático el desempate manda: si el otro ya nos está invitando
+    /// (o ya hay una invitación nuestra en curso) no se invita otra vez. Si no, la
+    /// invitación sale igual aunque nos toque esperar, porque lleva el pickup; el
+    /// cruce con la del otro lado se resuelve aceptando siempre las entrantes.
     func connectManually(to peerID: MCPeerID, pickup: Data? = nil) {
         guard !session.connectedPeers.contains(peerID) else { return }
         guard session.connectedPeers.count < Self.maxPeers else {
             addEvent("Grupo lleno")
             return
         }
+        if autoConnect, inbound.isRecent(peerID) || isOutbound(peerID) {
+            log.info(.bridge, "Multipeer: conexión manual con \(peerID.displayName) omitida (ya hay invitación en curso)")
+            return
+        }
         invite(peerID, context: pickup)
+        if autoConnect {
+            DispatchQueue.main.async { self.scheduleAttempt(peerID, after: MultipeerInvitePolicy.invitationTimeout + MultipeerInvitePolicy.safetyMargin) }
+        }
     }
 
     /// Conecta manualmente a un peer descubierto por su nombre (para la UI).
@@ -90,18 +126,9 @@ final class PeerBridgeSession: NSObject, ObservableObject {
     /// Se invoca cuando una invitación entrante trae un pickup (nombre del emisor).
     var onPickup: ((String) -> Void)?
 
-    /// Cuándo recibimos invitación de cada peer. Mientras sea reciente NO lo
-    /// invitamos de vuelta (evita la doble invitación cruzada).
-    private var invitedByAt: [MCPeerID: Date] = [:]
-    private let invitedByLock = NSLock()
-    private func recentlyInvitedBy(_ peerID: MCPeerID) -> Bool {
-        invitedByLock.lock(); defer { invitedByLock.unlock() }
-        guard let t = invitedByAt[peerID] else { return false }
-        return Date().timeIntervalSince(t) < 12
-    }
-    private func noteInvitedBy(_ peerID: MCPeerID) {
-        invitedByLock.lock(); invitedByAt[peerID] = Date(); invitedByLock.unlock()
-    }
+    /// Invitaciones entrantes recientes. Mientras una siga viva NO invitamos de
+    /// vuelta; se borra al conectar o fallar para no bloquear la propia (M7).
+    private let inbound = InboundInviteBook<MCPeerID>()
 
     /// Diagnóstico visible en pantalla para depurar el descubrimiento.
     @Published private(set) var isAdvertising = false
@@ -138,10 +165,9 @@ final class PeerBridgeSession: NSObject, ObservableObject {
 
     override init() {
         // Nombre del rider (elegido por el usuario) o el del dispositivo.
-        let name = RiderName.current(prefix: Self.devicePrefix, uid: Self.deviceUID)
-        // MCPeerID.displayName: 1..63 UTF-8 bytes.
-        let safeName = String(name.prefix(60))
-        self.myPeerID = MCPeerID(displayName: safeName.isEmpty ? "Rider" : safeName)
+        // MCPeerID.displayName: 1..63 UTF-8 bytes. El MCPeerID se archiva y se
+        // reutiliza mientras el nombre no cambie (Apple lo recomienda).
+        self.myPeerID = PeerIDStore.peerID(displayName: Self.currentDisplayName())
         // .optional (no .required): el cifrado obligatorio provoca fallos de
         // handshake y desconexiones con envíos de audio frecuentes. Para audio
         // en vivo en red local, optional es mucho más estable.
@@ -173,13 +199,17 @@ final class PeerBridgeSession: NSObject, ObservableObject {
         guard !isRunning else { return }
         isRunning = true
         if autoConnect { startDiscovery() }
-        log.info(.bridge, "Multipeer listo como \"\(myPeerID.displayName)\" (escaneo=\(autoConnect))")
+        log.info(.bridge, "Multipeer listo como \"\(myPeerID.displayName)\" uid=\(Self.deviceUID.prefix(8)) (escaneo=\(autoConnect))")
     }
+
+    /// Bandera síncrona del escaneo (la @Published se actualiza en main, después).
+    private var scanActive = false
 
     /// Enciende el escaneo (anunciarse + buscar peers). Lo llama el botón de
     /// "Buscar dispositivos" en modo manual, o el arranque en automático.
     func startDiscovery() {
-        guard isRunning, !isScanning else { return }
+        guard isRunning, !scanActive else { return }
+        scanActive = true
         advertiser.startAdvertisingPeer()
         browser.startBrowsingForPeers()
         DispatchQueue.main.async {
@@ -194,7 +224,8 @@ final class PeerBridgeSession: NSObject, ObservableObject {
     /// Apaga el escaneo (ahorra batería). La conexión ya establecida se mantiene;
     /// solo deja de buscar/anunciar nuevos.
     func stopDiscovery() {
-        guard isScanning else { return }
+        guard scanActive else { return }
+        scanActive = false
         advertiser.stopAdvertisingPeer()
         browser.stopBrowsingForPeers()
         DispatchQueue.main.async {
@@ -205,13 +236,38 @@ final class PeerBridgeSession: NSObject, ObservableObject {
         log.info(.bridge, "Multipeer: escaneo OFF (ahorro de batería)")
     }
 
+    /// Al volver a primer plano: en automático el descubrimiento debe estar activo.
+    /// Si no hay nadie conectado se reinicia el anuncio/búsqueda (iOS los puede
+    /// haber suspendido en segundo plano) y se reevalúan los peers conocidos.
+    func resumeDiscovery() {
+        guard isRunning, autoConnect else { return }
+        if !scanActive {
+            startDiscovery()
+        } else if session.connectedPeers.isEmpty {
+            advertiser.stopAdvertisingPeer(); browser.stopBrowsingForPeers()
+            advertiser.startAdvertisingPeer(); browser.startBrowsingForPeers()
+            log.info(.bridge, "Multipeer: descubrimiento reiniciado al volver a primer plano")
+        }
+        DispatchQueue.main.async {
+            for p in self.discoveredPeers where !self.session.connectedPeers.contains(p) && self.attemptWork[p] == nil {
+                self.scheduleAttempt(p, after: 0)
+            }
+        }
+    }
+
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        scanActive = false
         advertiser.stopAdvertisingPeer()
         browser.stopBrowsingForPeers()
         session.disconnect()
+        inbound.clearAll()
+        outboundLock.lock(); outbound.removeAll(); outboundLock.unlock()
         DispatchQueue.main.async {
+            self.attemptWork.values.forEach { $0.cancel() }
+            self.attemptWork.removeAll()
+            self.failures.removeAll(); self.discoveredAt.removeAll(); self.inviteSentAt.removeAll()
             self.discoveredPeers.removeAll()
             self.connectedPeers.removeAll()
             self.state = .notConnected
@@ -224,31 +280,67 @@ final class PeerBridgeSession: NSObject, ObservableObject {
 
     /// Invita a un peer descubierto a conectarse.
     func invite(_ peer: MCPeerID, context: Data? = nil) {
-        log.info(.bridge, "Multipeer: invitando a \(peer.displayName)")
+        let n = (failures[peer] ?? 0) + 1
+        log.info(.bridge, "Multipeer: invitación enviada a \(peer.displayName) (intento \(n), timeout \(Int(MultipeerInvitePolicy.invitationTimeout)) s)")
         addEvent("Invitando a \(peer.displayName)")
+        setOutbound(peer, true)
+        inviteSentAt[peer] = Date()
         DispatchQueue.main.async { self.state = .connecting }
-        browser.invitePeer(peer, to: session, withContext: context, timeout: 10)
+        browser.invitePeer(peer, to: session, withContext: context, timeout: MultipeerInvitePolicy.invitationTimeout)
     }
 
-    /// Reconexión automática: si seguimos activos y el peer sigue anunciándose,
-    /// reintenta invitarlo tras un breve retardo. El descubrimiento nunca se
-    /// detiene mientras el bridge está activo, así que reaparecerá solo.
-    private func scheduleReconnect(to peerID: MCPeerID) {
-        guard isRunning, autoConnect else { return }   // en manual no reconecta solo
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, self.isRunning else { return }
-            // Solo el de UID "menor" reinvita, para no cruzar.
-            guard Self.shouldInvite(myName: self.myPeerID.displayName,
-                                    otherName: peerID.displayName,
-                                    otherUID: self.peerUIDs[peerID]) else { return }
-            guard !self.session.connectedPeers.contains(peerID) else { return }
-            guard !self.recentlyInvitedBy(peerID) else { return }
-            if self.discoveredPeers.contains(peerID) {
-                self.log.info(.bridge, "Multipeer: reintentando conexión con \(peerID.displayName)")
-                self.addEvent("Reintentando \(peerID.displayName)…")
-                self.invite(peerID)
-            }
+    /// ¿Me toca invitar a este peer según el desempate?
+    private func iShouldInvite(_ peerID: MCPeerID) -> Bool {
+        Self.shouldInvite(myName: myPeerID.displayName, otherName: peerID.displayName, otherUID: peerUIDs[peerID])
+    }
+
+    /// Programa el siguiente intento de invitar a `peerID` (sustituye al pendiente).
+    /// Se cancela al conectar o al perder el peer. Solo en el hilo principal.
+    private func scheduleAttempt(_ peerID: MCPeerID, after delay: TimeInterval) {
+        attemptWork[peerID]?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.attempt(peerID) }
+        attemptWork[peerID] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func attempt(_ peerID: MCPeerID) {
+        attemptWork[peerID] = nil
+        guard isRunning, autoConnect, discoveredPeers.contains(peerID) else { return }
+        guard !session.connectedPeers.contains(peerID) else { return }
+        guard session.connectedPeers.count < Self.maxPeers else { return }
+        // Una invitación nuestra que ya no responde (expiró): se da por fallida.
+        if isOutbound(peerID) {
+            setOutbound(peerID, false)
+            noteFailure(peerID, reason: "timeout")
         }
+        // El otro ya nos está invitando: dejarle terminar, revisar en 2 s.
+        if inbound.isRecent(peerID) {
+            log.info(.bridge, "Multipeer: \(peerID.displayName) nos está invitando, espero")
+            scheduleAttempt(peerID, after: 2)
+            return
+        }
+        if !iShouldInvite(peerID) {
+            log.info(.bridge, "Multipeer: respaldo del que espera, invito a \(peerID.displayName)")
+        }
+        invite(peerID)
+        // Red de seguridad sin depender de didChange(.notConnected).
+        scheduleAttempt(peerID, after: MultipeerInvitePolicy.invitationTimeout + MultipeerInvitePolicy.safetyMargin)
+    }
+
+    private func noteFailure(_ peerID: MCPeerID, reason: String) {
+        failures[peerID, default: 0] += 1
+        let elapsed = inviteSentAt[peerID].map { Date().timeIntervalSince($0) } ?? 0
+        log.warning(.bridge, "Multipeer: invitación a \(peerID.displayName) falló (\(reason)) tras \(String(format: "%.1f", elapsed)) s, fallos=\(failures[peerID] ?? 0)")
+    }
+
+    /// Tras un fallo (didChange(.notConnected)): reintento con backoff 1/2/4/5 s.
+    private func scheduleRetry(after peerID: MCPeerID) {
+        guard isRunning, autoConnect, discoveredPeers.contains(peerID),
+              !session.connectedPeers.contains(peerID) else { return }
+        let n = max(1, failures[peerID] ?? 1)
+        let delay = MultipeerInvitePolicy.retryDelay(afterFailures: n, iInvite: iShouldInvite(peerID))
+        log.info(.bridge, "Multipeer: reintento con \(peerID.displayName) en \(delay) s")
+        scheduleAttempt(peerID, after: delay)
     }
 
     // MARK: - Envío de audio
@@ -280,18 +372,30 @@ extension PeerBridgeSession: MCSessionDelegate {
             switch state {
             case .connected:
                 self.state = .connected
-                self.log.info(.bridge, "Multipeer: conectado con \(peerID.displayName)")
+                self.attemptWork[peerID]?.cancel(); self.attemptWork[peerID] = nil
+                self.failures[peerID] = nil
+                self.setOutbound(peerID, false)
+                self.inbound.clear(peerID)
+                let secs = self.discoveredAt[peerID].map { Date().timeIntervalSince($0) }
+                self.log.info(.bridge, "Multipeer: conectado con \(peerID.displayName)" +
+                              (secs.map { " (\(String(format: "%.1f", $0)) s desde que se descubrió)" } ?? ""))
+                if let secs { MultipeerMetrics.shared.record(peer: peerID.displayName, seconds: secs) }
                 self.addEvent("✅ Conectado con \(peerID.displayName)")
             case .connecting:
                 self.state = .connecting
+                self.log.info(.bridge, "Multipeer: conectando con \(peerID.displayName)")
                 self.addEvent("Conectando con \(peerID.displayName)…")
             case .notConnected:
                 self.state = session.connectedPeers.isEmpty ? .notConnected : .connected
                 self.log.warning(.bridge, "Multipeer: \(peerID.displayName) desconectado")
                 self.addEvent("❌ Desconectado \(peerID.displayName)")
-                // Reconexión automática: si seguimos activos y el peer sigue
-                // descubierto, reintentar la invitación tras un breve retardo.
-                self.scheduleReconnect(to: peerID)
+                // Una invitación fallida (nuestra o entrante) ya no debe bloquear la propia.
+                self.inbound.clear(peerID)
+                if self.isOutbound(peerID) {
+                    self.setOutbound(peerID, false)
+                    self.noteFailure(peerID, reason: "notConnected")
+                }
+                self.scheduleRetry(after: peerID)
             @unknown default:
                 break
             }
@@ -330,19 +434,23 @@ extension PeerBridgeSession: MCNearbyServiceAdvertiserDelegate {
                     didReceiveInvitationFromPeer peerID: MCPeerID,
                     withContext context: Data?,
                     invitationHandler: @escaping (Bool, MCSession?) -> Void) {
-        // Aceptar solo si no llegamos al límite del grupo.
-        if session.connectedPeers.count >= Self.maxPeers {
-            log.warning(.bridge, "Multipeer: grupo lleno, rechazando \(peerID.displayName)")
+        // Se acepta siempre, incluso si a ese peer le estamos invitando (invitación
+        // cruzada): rechazarla dejaría a los dos sin sesión. Solo se rechaza con el
+        // grupo lleno y sin invitación nuestra en curso.
+        let crossed = isOutbound(peerID)
+        if session.connectedPeers.count >= Self.maxPeers && !crossed
+            && !session.connectedPeers.contains(peerID) {
+            log.warning(.bridge, "Multipeer: invitación de \(peerID.displayName) rechazada (grupo lleno)")
             addEvent("Grupo lleno, rechazado \(peerID.displayName)")
             invitationHandler(false, nil)
             return
         }
-        log.info(.bridge, "Multipeer: invitación recibida de \(peerID.displayName), aceptando")
+        log.info(.bridge, "Multipeer: invitación recibida de \(peerID.displayName)\(crossed ? " (cruzada)" : ""), aceptada")
         addEvent("Invitación recibida de \(peerID.displayName)")
+        inbound.note(peerID)
         // Pickup en el contexto: "X quiere conectarse". La invitación ya es la
         // conexión de vuelta (se acepta aunque el auto-conectar esté apagado).
         if let context, let p = VoiceChannel.parsePickup(context) {
-            noteInvitedBy(peerID)
             onPickup?(p.sender)
         }
         DispatchQueue.main.async { self.state = .connecting }
@@ -365,53 +473,40 @@ extension PeerBridgeSession: MCNearbyServiceBrowserDelegate {
     func browser(_ browser: MCNearbyServiceBrowser,
                  foundPeer peerID: MCPeerID,
                  withDiscoveryInfo info: [String: String]?) {
-        if let uid = info?["uid"] { peerUIDs[peerID] = uid }
+        // Ignorar nuestro propio anuncio, si Multipeer lo entrega.
+        guard peerID.displayName != myPeerID.displayName else { return }
+        let uid = info?["uid"]
         DispatchQueue.main.async {
-            if !self.discoveredPeers.contains(peerID) {
-                self.discoveredPeers.append(peerID)
+            if let uid { self.peerUIDs[peerID] = uid }
+            if !self.discoveredPeers.contains(peerID) { self.discoveredPeers.append(peerID) }
+            if self.discoveredAt[peerID] == nil { self.discoveredAt[peerID] = Date() }
+            let iInvite = self.iShouldInvite(peerID)
+            self.log.info(.bridge, "Multipeer: peer encontrado \(peerID.displayName) uid=\(uid.map { String($0.prefix(8)) } ?? "nil") " +
+                          "(yo uid=\(Self.deviceUID.prefix(8))) → \(self.autoConnect ? (iInvite ? "invito yo" : "espero invitación") : "manual")")
+            self.addEvent("Encontrado \(peerID.displayName)")
+            // Modo MANUAL: no conectar solo; queda en la lista para elegirlo.
+            guard self.autoConnect else {
+                self.addEvent("Manual: toca \(peerID.displayName) para conectar")
+                return
             }
-        }
-        log.info(.bridge, "Multipeer: peer encontrado \(peerID.displayName)")
-        addEvent("Encontrado \(peerID.displayName)")
-
-        // Modo MANUAL: no conectar solo. Solo quedó en discoveredPeers para que
-        // el usuario lo elija en la lista (connectManually). El otro lado, al
-        // recibir la invitación, la acepta igual (didReceiveInvitation).
-        guard autoConnect else {
-            addEvent("Manual: toca \(peerID.displayName) para conectar")
-            return
-        }
-
-        // Auto-invitación determinista para evitar doble invitación cruzada:
-        // solo invita el que tenga el displayName "menor". El otro aceptará.
-        // Si ya estamos conectados a este peer, no reinvitar.
-        guard !session.connectedPeers.contains(peerID) else { return }
-        // Si él ya nos invitó (pickup / su propio auto-conectar), no cruzar invitaciones.
-        guard !recentlyInvitedBy(peerID) else {
-            addEvent("\(peerID.displayName) ya me invitó, espero")
-            return
-        }
-        // No invitar si el grupo ya está lleno.
-        guard session.connectedPeers.count < Self.maxPeers else {
-            addEvent("Grupo lleno, no invito a \(peerID.displayName)")
-            return
-        }
-        // Regla determinista: el displayName "menor" invita; el otro espera.
-        // Si los nombres son IGUALES (dos equipos sin nombre, o nombre repetido),
-        // desempatar por hash para que exactamente uno invite y no haya deadlock.
-        let iInvite = Self.shouldInvite(myName: myPeerID.displayName,
-                                        otherName: peerID.displayName,
-                                        otherUID: info?["uid"])
-        if iInvite {
-            invite(peerID)
-        } else {
-            addEvent("Esperando invitación de \(peerID.displayName)")
+            guard !self.session.connectedPeers.contains(peerID) else { return }
+            guard self.session.connectedPeers.count < Self.maxPeers else {
+                self.addEvent("Grupo lleno, no invito a \(peerID.displayName)")
+                return
+            }
+            // El que invita lo hace ya; el que espera revisa a los 3 s y, si no
+            // llegó invitación ni conexión, invita él (respaldo).
+            self.failures[peerID] = 0
+            self.scheduleAttempt(peerID, after: MultipeerInvitePolicy.firstAttemptDelay(iInvite: iInvite))
         }
     }
 
     func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {
         DispatchQueue.main.async {
             self.discoveredPeers.removeAll { $0 == peerID }
+            self.attemptWork[peerID]?.cancel(); self.attemptWork[peerID] = nil
+            self.discoveredAt[peerID] = nil
+            self.failures[peerID] = nil
         }
         log.warning(.bridge, "Multipeer: peer perdido \(peerID.displayName)")
     }

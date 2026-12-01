@@ -105,6 +105,35 @@ final class RelaySession: NSObject, ObservableObject {
     /// Peers a los que ya invitamos (para no invitar doble y evitar el cruce
     /// que provoca ForceDisconnect). Se limpia al conectar o perder el peer.
     private var invitedPeers = Set<MCPeerID>()
+    /// Reintentos y respaldo de invitación (hilo principal). Misma política que iPhone.
+    private var failures: [MCPeerID: Int] = [:]
+    private var attemptWork: [MCPeerID: DispatchWorkItem] = [:]
+    private func iShouldInvite(_ peer: MCPeerID) -> Bool {
+        MultipeerInvitePolicy.shouldInvite(myUID: Self.deviceUID, myName: myPeerID.displayName,
+                                           otherName: peer.displayName, otherUID: peerUIDs[peer])
+    }
+    private func scheduleAttempt(_ peer: MCPeerID, after delay: TimeInterval) {
+        attemptWork[peer]?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.attempt(peer) }
+        attemptWork[peer] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+    private func attempt(_ peer: MCPeerID) {
+        attemptWork[peer] = nil
+        guard running, autoConnect, foundPeers.contains(peer),
+              !session.connectedPeers.contains(peer),
+              session.connectedPeers.count < Self.maxPeers else { return }
+        if invitedPeers.contains(peer) {   // invitación anterior sin respuesta: expiró
+            invitedPeers.remove(peer)
+            failures[peer, default: 0] += 1
+            addEvent("Invitación a \(peer.displayName) expiró")
+        }
+        if inbound.isRecent(peer) { scheduleAttempt(peer, after: 2); return }
+        invitedPeers.insert(peer)
+        browser.invitePeer(peer, to: session, withContext: nil, timeout: MultipeerInvitePolicy.invitationTimeout)
+        addEvent(iShouldInvite(peer) ? "Invitando a \(peer.displayName)" : "Invitando a \(peer.displayName) (respaldo)")
+        scheduleAttempt(peer, after: MultipeerInvitePolicy.invitationTimeout + MultipeerInvitePolicy.safetyMargin)
+    }
     private var payloadLogCount = 0
 
     // MARK: Canal Universal (Android)
@@ -175,7 +204,7 @@ final class RelaySession: NSObject, ObservableObject {
               !session.connectedPeers.contains(peer), !invitedPeers.contains(peer) else { return }
         invitedPeers.insert(peer)
         let pickup = VoiceChannel.wrapPickup(from: localName, to: Self.idFor(name: name))
-        browser.invitePeer(peer, to: session, withContext: pickup, timeout: 15)
+        browser.invitePeer(peer, to: session, withContext: pickup, timeout: MultipeerInvitePolicy.invitationTimeout)
         addEvent("Invitando a \(name) (pickup)")
     }
 
@@ -186,14 +215,8 @@ final class RelaySession: NSObject, ObservableObject {
     private var lastPickup: [String: Date] = [:]
     private var pickupClearWork: DispatchWorkItem?
     /// Quién nos invitó con pickup hace poco (no lo invitamos de vuelta: evita cruce).
-    private var invitedByAt: [MCPeerID: Date] = [:]
+    private let inbound = InboundInviteBook<MCPeerID>()
     private var chimePlayer: AVAudioPlayer?
-
-    private func recentlyInvitedBy(_ peer: MCPeerID) -> Bool {
-        stateLock.lock(); defer { stateLock.unlock() }
-        guard let t = invitedByAt[peer] else { return false }
-        return Date().timeIntervalSince(t) < 12
-    }
 
     /// Timbre sintetizado (sin assets), volumen bajo. AVAudioPlayer es
     /// independiente del motor de voz de la Mac y no abre el micrófono.
@@ -314,7 +337,11 @@ final class RelaySession: NSObject, ObservableObject {
         audio.stop()
         foundPeers.removeAll()
         invitedPeers.removeAll()
+        inbound.clearAll()
         DispatchQueue.main.async {
+            self.attemptWork.values.forEach { $0.cancel() }
+            self.attemptWork.removeAll()
+            self.failures.removeAll()
             self.connectedPeers = []
             self.universalPeers = []
             self.riders = []
@@ -590,6 +617,11 @@ extension RelaySession: MCSessionDelegate {
         switch state {
         case .connected:
             invitedPeers.remove(peerID)   // conexión lograda, ya no "pendiente"
+            inbound.clear(peerID)
+            DispatchQueue.main.async {
+                self.attemptWork[peerID]?.cancel(); self.attemptWork[peerID] = nil
+                self.failures[peerID] = nil
+            }
             // Timbre suave si ya había gente conectada y llega alguien nuevo.
             let others = session.connectedPeers.filter { $0 != peerID }
             DispatchQueue.main.async {
@@ -602,11 +634,19 @@ extension RelaySession: MCSessionDelegate {
         case .connecting:
             addEvent("Conectando con \(peerID.displayName)…")
         case .notConnected:
-            invitedPeers.remove(peerID)
+            let wasInviting = invitedPeers.remove(peerID) != nil
+            inbound.clear(peerID)   // una invitación fallida no bloquea la propia
             capabilities.removeNeighbor(peerID.displayName)
             addEvent("❌ Desconectado \(peerID.displayName)")
-            // No reinvitamos: la Mac solo acepta. El iPhone (que sí busca e
-            // invita) volverá a invitar solo cuando nos vea.
+            // Reintento con backoff 1/2/4/5 s (el que espera suma el respaldo de 3 s).
+            DispatchQueue.main.async {
+                if wasInviting { self.failures[peerID, default: 0] += 1 }
+                guard self.running, self.autoConnect, self.foundPeers.contains(peerID),
+                      !self.session.connectedPeers.contains(peerID) else { return }
+                let n = max(1, self.failures[peerID] ?? 1)
+                self.scheduleAttempt(peerID, after: MultipeerInvitePolicy.retryDelay(
+                    afterFailures: n, iInvite: self.iShouldInvite(peerID)))
+            }
         @unknown default: break
         }
     }
@@ -740,11 +780,12 @@ extension RelaySession: MCNearbyServiceAdvertiserDelegate {
             invitationHandler(false, nil)
             return
         }
+        inbound.note(peerID)
         if let context, let p = VoiceChannel.parsePickup(context) {
-            stateLock.lock(); invitedByAt[peerID] = Date(); stateLock.unlock()
             handlePickup(from: p.sender)
         }
-        let accept = session.connectedPeers.count < Self.maxPeers
+        // Invitación cruzada (también le estamos invitando): se acepta siempre.
+        let accept = session.connectedPeers.count < Self.maxPeers || invitedPeers.contains(peerID)
         addEvent(accept ? "Invitación de \(peerID.displayName), aceptando" : "Lleno, rechazo \(peerID.displayName)")
         invitationHandler(accept, accept ? session : nil)
     }
@@ -776,28 +817,21 @@ extension RelaySession: MCNearbyServiceBrowserDelegate {
         guard autoConnect else { return }
         guard !session.connectedPeers.contains(peerID) else { return }
         guard !invitedPeers.contains(peerID) else { return }
-        guard !recentlyInvitedBy(peerID) else { return }   // él ya me invitó (pickup)
         guard session.connectedPeers.count < Self.maxPeers else { return }
-        // Desempate por UID (mismo criterio que el iPhone): invita el UID menor,
-        // el otro espera. Sin UID del otro (versión vieja) cae al nombre.
-        let iInvite: Bool
-        if let otherUID = info?["uid"], !otherUID.isEmpty {
-            iInvite = Self.deviceUID < otherUID
-        } else {
-            iInvite = myPeerID.displayName <= peerID.displayName
-        }
-        if iInvite {
-            invitedPeers.insert(peerID)
-            browser.invitePeer(peerID, to: session, withContext: nil, timeout: 15)
-            addEvent("Invitando a \(peerID.displayName)")
-        } else {
-            addEvent("Esperando invitación de \(peerID.displayName)")
+        // Desempate por UID (mismo criterio que el iPhone): invita el UID menor;
+        // el otro espera y, si en 3 s no llegó invitación ni conexión, invita él.
+        let iInvite = iShouldInvite(peerID)
+        if !iInvite { addEvent("Esperando invitación de \(peerID.displayName)") }
+        DispatchQueue.main.async {
+            self.failures[peerID] = 0
+            self.scheduleAttempt(peerID, after: MultipeerInvitePolicy.firstAttemptDelay(iInvite: iInvite))
         }
     }
 
     func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {
         invitedPeers.remove(peerID)
         foundPeers.removeAll { $0 == peerID }
+        DispatchQueue.main.async { self.attemptWork[peerID]?.cancel(); self.attemptWork[peerID] = nil; self.failures[peerID] = nil }
         refreshNearby()
         addEvent("Perdido \(peerID.displayName)")
     }

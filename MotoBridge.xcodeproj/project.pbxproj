@@ -13,6 +13,7 @@
 		05E47515E99D85A42D3912F3 /* RelayAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8007F93A7156DE233E818E56 /* RelayAudio.swift */; };
 		086D1BD8589253825E26AD82 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2E5ECA0C2029551082D9CA06 /* Assets.xcassets */; };
 		17CCAA91008E77F3494A1CA1 /* MeshRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 236CBD4CDDBC2A7F5CD55EDB /* MeshRelay.swift */; };
+		1DD866AE8A73C6A96067C765 /* MultipeerLinkLogicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC74175DFDB54CE5A4AB3776 /* MultipeerLinkLogicTests.swift */; };
 		2424C2276DA6B90EB9A0EF51 /* RiderNameTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56DB256D786142137EEECF2A /* RiderNameTests.swift */; };
 		28903BF099EABBC9505D341E /* AppIcon.svg in Resources */ = {isa = PBXBuildFile; fileRef = D73608A31D00D54C0275CF7A /* AppIcon.svg */; };
 		2A171020DEB4ECE9077F65F7 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C42EBC7A7DBE2293B9D5EBE /* AppState.swift */; };
@@ -24,6 +25,7 @@
 		3E0A210A8788C72DC042016E /* WatchCommandHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = C62683AD11BC8D99A0305688 /* WatchCommandHandler.swift */; };
 		402DEBD572A183B00DABA53A /* AudioSessionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55BF19FCFE50A747E7C04C5B /* AudioSessionManager.swift */; };
 		4139839F9CA39BFF4CE9B3A5 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06E0A81559B8E2835AE5F780 /* SettingsView.swift */; };
+		456D94886A5071A076436673 /* MultipeerLinkLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE2D89AD4B5E0D89AFF83AC2 /* MultipeerLinkLogic.swift */; };
 		457B287847424C27A805D7E4 /* AudioCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2826E967233D3C971337E9F8 /* AudioCodec.swift */; };
 		46A0AAADFF2B7405F3D6676B /* VoiceEnhancer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CC83DDBF5548389BC949696 /* VoiceEnhancer.swift */; };
 		49A7AE92D95EE13D9006B136 /* RiderIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F6971EDFC79885C8C655679 /* RiderIdentity.swift */; };
@@ -58,6 +60,7 @@
 		B570DC84322DDFFC6B7B789E /* PeerCapabilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA818FD4C3ED59E4327853E0 /* PeerCapabilities.swift */; };
 		B92E5E72E331404C242E96F6 /* AudioTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47FAFD435FA35518B85EB99B /* AudioTransport.swift */; };
 		BB3AB2390E656EF8DC3239DE /* MeshRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 236CBD4CDDBC2A7F5CD55EDB /* MeshRelay.swift */; };
+		BCC97981C241FF68A8BD13DB /* MultipeerLinkLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE2D89AD4B5E0D89AFF83AC2 /* MultipeerLinkLogic.swift */; };
 		C05F1887ED16D7E685C51B6E /* CallKitManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E30CBE0D99AAA8BB74D3E37 /* CallKitManager.swift */; };
 		C29BA8DD6A6C77A657F9EFB3 /* WatchCommandHandlerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22518AFB5416A83B1969DA6C /* WatchCommandHandlerTests.swift */; };
 		D03330360E1BB3E99C824D32 /* Logger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 288B6115B720CFEF4733A7CD /* Logger.swift */; };
@@ -134,6 +137,7 @@
 		9B9011F11E0CA9A2AF51AD37 /* UniversalTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UniversalTransport.swift; sourceTree = "<group>"; };
 		9C62488C8C39EC93531E9631 /* AudioIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioIO.swift; sourceTree = "<group>"; };
 		9E30CBE0D99AAA8BB74D3E37 /* CallKitManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallKitManager.swift; sourceTree = "<group>"; };
+		AC74175DFDB54CE5A4AB3776 /* MultipeerLinkLogicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultipeerLinkLogicTests.swift; sourceTree = "<group>"; };
 		BF01898A30F24B8F72F05CF7 /* MotoBridgeIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotoBridgeIntents.swift; sourceTree = "<group>"; };
 		C398977C7E3256A5628A293A /* WatchProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchProtocolTests.swift; sourceTree = "<group>"; };
 		C52725320CDE29D69C4DF690 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
@@ -144,6 +148,7 @@
 		DC21EBD18C639E527A56D797 /* OpusCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpusCodec.swift; sourceTree = "<group>"; };
 		DC681D53281EF827A1BECF2C /* PeerCapabilitiesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerCapabilitiesTests.swift; sourceTree = "<group>"; };
 		EA818FD4C3ED59E4327853E0 /* PeerCapabilities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerCapabilities.swift; sourceTree = "<group>"; };
+		EE2D89AD4B5E0D89AFF83AC2 /* MultipeerLinkLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultipeerLinkLogic.swift; sourceTree = "<group>"; };
 		FC10E228F756A59AB17CCE5A /* RadarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RadarView.swift; sourceTree = "<group>"; };
 		FFD17445A42748BADDC08595 /* AudioDiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDiagnosticsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -181,6 +186,7 @@
 			children = (
 				106FAF4B343CB07D8D4C874A /* AudioBridgeTests.swift */,
 				3382095FC969AD381F6C5CEB /* HeadsetProfileTests.swift */,
+				AC74175DFDB54CE5A4AB3776 /* MultipeerLinkLogicTests.swift */,
 				DC681D53281EF827A1BECF2C /* PeerCapabilitiesTests.swift */,
 				56DB256D786142137EEECF2A /* RiderNameTests.swift */,
 				22518AFB5416A83B1969DA6C /* WatchCommandHandlerTests.swift */,
@@ -303,6 +309,7 @@
 				80AB55036F3E549ABA10A4D7 /* HotspotGuideContent.swift */,
 				1F58EC3B8B3DA3607714FBB1 /* LocalNetworkTransport.swift */,
 				236CBD4CDDBC2A7F5CD55EDB /* MeshRelay.swift */,
+				EE2D89AD4B5E0D89AFF83AC2 /* MultipeerLinkLogic.swift */,
 				168F2607A0C6C75F9A54514A /* PeerBridgeSession.swift */,
 				EA818FD4C3ED59E4327853E0 /* PeerCapabilities.swift */,
 				3F6971EDFC79885C8C655679 /* RiderIdentity.swift */,
@@ -584,6 +591,7 @@
 			files = (
 				B1A3C275B88ED8EF5CF3783D /* AudioBridgeTests.swift in Sources */,
 				2EED0E9123D26E4607F08104 /* HeadsetProfileTests.swift in Sources */,
+				1DD866AE8A73C6A96067C765 /* MultipeerLinkLogicTests.swift in Sources */,
 				69FEC27F72BEA16F9EDAED80 /* PeerCapabilitiesTests.swift in Sources */,
 				2424C2276DA6B90EB9A0EF51 /* RiderNameTests.swift in Sources */,
 				C29BA8DD6A6C77A657F9EFB3 /* WatchCommandHandlerTests.swift in Sources */,
@@ -627,6 +635,7 @@
 				BB3AB2390E656EF8DC3239DE /* MeshRelay.swift in Sources */,
 				F10C05F658292D4F36E50017 /* MotoBridgeApp.swift in Sources */,
 				72F5D40344BE88A28FBC6356 /* MotoBridgeIntents.swift in Sources */,
+				456D94886A5071A076436673 /* MultipeerLinkLogic.swift in Sources */,
 				A5368E58837BF2A32D982652 /* NetworkBridgeController.swift in Sources */,
 				EB24E461E93390F52E50FBB3 /* NetworkBridgeView.swift in Sources */,
 				2F8AB49CA8FC2F34725AD4B1 /* OpusCodec.swift in Sources */,
@@ -652,6 +661,7 @@
 				457B287847424C27A805D7E4 /* AudioCodec.swift in Sources */,
 				FAE98409472D909B303D5316 /* HotspotGuideContent.swift in Sources */,
 				17CCAA91008E77F3494A1CA1 /* MeshRelay.swift in Sources */,
+				BCC97981C241FF68A8BD13DB /* MultipeerLinkLogic.swift in Sources */,
 				B570DC84322DDFFC6B7B789E /* PeerCapabilities.swift in Sources */,
 				97EF3F195FB248C10A7B31E7 /* RadarView.swift in Sources */,
 				663A38D6D9F86591AD0619D2 /* RelayApp.swift in Sources */,

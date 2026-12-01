@@ -8,6 +8,7 @@ struct AudioDiagnosticsView: View {
     @EnvironmentObject private var audioSession: AudioSessionManager
     @EnvironmentObject private var logger: Logger
 
+    @ObservedObject private var multipeerMetrics = MultipeerMetrics.shared
     @State private var shareURL: ShareItem?
 
     var body: some View {
@@ -54,6 +55,9 @@ struct AudioDiagnosticsView: View {
 
             Section("Compatibilidad de red") {
                 infoRow("Peers legacy (14 días)", "\(LegacyPeerCounter.shared.count)")
+                ForEach(multipeerMetrics.entries) { e in
+                    infoRow("Descubrir→conectado \(e.peer)", String(format: "%.1f s", e.seconds))
+                }
             }
             Section("Diagnóstico") {
                 Button("Exportar diagnóstico") {

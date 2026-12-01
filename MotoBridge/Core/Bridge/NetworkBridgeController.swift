@@ -676,6 +676,14 @@ final class NetworkBridgeController: ObservableObject {
         applyModeTransports()
         peer.autoConnect = peerAutoConnect   // aplicar modo manual/auto guardado
         peer.onPickup = { [weak self] name in self?.handlePickup(from: name) }
+        // Al volver a primer plano, el descubrimiento automático debe seguir activo.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.isRunning else { return }
+            self.peer.resumeDiscovery()
+            self.isScanning = self.peer.isScanning
+        }
         // Control remoto desde el Apple Watch: publica estado y recibe comandos.
         WatchBridge.shared.attach(self)
     }
@@ -1712,7 +1720,12 @@ final class NetworkBridgeController: ObservableObject {
     /// Recrea los transportes para que tomen el nombre efectivo vigente.
     private func rebuildTransportsForName() {
         namePendingApply = false
+        // Mismo nombre = mismo MCPeerID: no se recrea la sesión (evita fantasmas
+        // en los otros equipos y perder el descubrimiento en curso).
+        guard PeerBridgeSession.currentDisplayName() != peer.localName else { return }
         peer = PeerBridgeSession()
+        peer.autoConnect = peerAutoConnect
+        peer.onPickup = { [weak self] name in self?.handlePickup(from: name) }
         applyModeTransports()
     }
     // MARK: Nombre único y pregunta de primer arranque

@@ -5,6 +5,7 @@ import MultipeerConnectivity
 /// Permite probar audio en vivo entre dos dispositivos (iPhone <-> iPad).
 struct NetworkBridgeView: View {
     @StateObject private var controller = NetworkBridgeController.shared
+    @ObservedObject private var multipeerMetrics = MultipeerMetrics.shared
     @State private var riderNameField = UserDefaults.standard.string(forKey: "riderName") ?? ""
 
     @State private var promptNameField = ""
@@ -1168,6 +1169,12 @@ struct NetworkBridgeView: View {
             HStack {
                 Text("Paquetes descartados").foregroundStyle(.secondary)
                 Spacer(); Text("\(controller.packetsDropped)")
+            }
+            ForEach(multipeerMetrics.entries.prefix(3)) { e in
+                HStack {
+                    Text("Conexión con \(e.peer)").foregroundStyle(.secondary)
+                    Spacer(); Text(String(format: "%.1f s", e.seconds))
+                }
             }
         }
         .font(.subheadline)

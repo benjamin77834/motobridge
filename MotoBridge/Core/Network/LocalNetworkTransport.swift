@@ -126,7 +126,8 @@ final class LocalNetworkTransport: AudioTransport {
                 if case let .service(name, _, _, _) = result.endpoint { self.endpoints[name] = result.endpoint }
             }
             self.discovered = results.compactMap { result in
-                if case let .service(name, _, _, _) = result.endpoint {
+                // Nuestro propio servicio Bonjour no es un peer (ni una colisión de nombre).
+                if case let .service(name, _, _, _) = result.endpoint, name != self.localName {
                     return TransportPeer(id: name, name: name)
                 }
                 return nil
