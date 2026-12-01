@@ -59,7 +59,7 @@ Aproximadamente 8 USD al mes: instancia ~3.0, IPv4 pública ~3.7, disco EBS ~0.7
 ## Límites
 - **Sin cifrado de extremo a extremo.** El relay ve el audio en claro y el tráfico viaja sin cifrar. El spec `audio-encryption` lo cubre después.
 - El código de grupo es la única autenticación y viaja en claro en el REGISTER.
-- Android y Mac quedan para después.
+- Mac queda para después.
 - Sin puente: lo que llega por internet no se reenvía a la red local ni al revés.
 ## App iOS
 - **Ajustes** (pantalla principal del bridge): "Conectar por internet" (apagado por defecto), "Servidor (host:puerto)" y "Código de grupo". Se guardan en UserDefaults (`internetEnabled`, `internetServer`, `internetGroupCode`). Los cambios de texto se aplican 1 s después de dejar de escribir, para no registrar con un código a medias.
@@ -67,4 +67,11 @@ Aproximadamente 8 USD al mes: instancia ~3.0, IPv4 pública ~3.7, disco EBS ~0.7
 - **Paralelo**: el transporte Internet no es un `TransportMode` elegible. Envía lo mismo que la red local y no reenvía nada entre ambos caminos.
 - **Reconexión**: `NWPathMonitor` detecta el cambio WiFi↔datos, abre otro socket y se registra de inmediato (el relay mueve al miembro por su uid). Sin respuesta en 15 s también reconstruye. Un código inválido (REJECT 1) detiene los reintentos; grupo lleno o límite de tasa reintenta con espera de 5 a 30 s.
 - **Decisión de deduplicación (regla R, "la malla local gana por origen")**: cada presencia local marca su `originId` como activo local durante 3 s. El audio que llega por internet con ese `originId` se descarta (contador `internetDuplicatesDropped`). No se usa `packetId` entre caminos porque el formato local sin malla no lo lleva y cambiarlo rompería Android y versiones viejas; tampoco se prefiere internet porque suma latencia y gasta datos. Costo aceptado: si el camino local se cae, hay un hueco de hasta 3 s antes de que suene el de internet. Con la malla encendida, el audio de internet pasa además por el dedupe `originId+packetId` existente.
-- **Límites**: sin cifrado de extremo a extremo (el relay ve el audio en claro; el spec `audio-encryption` lo cubre después). Android y Mac quedan para después. Un rider local con B e internet con C no hace de puente entre B y C. Probado solo con pruebas unitarias y compilación; no con dos iPhones reales.
+- **Límites**: sin cifrado de extremo a extremo (el relay ve el audio en claro; el spec `audio-encryption` lo cubre después). Mac queda para después. Un rider local con B e internet con C no hace de puente entre B y C. Probado solo con pruebas unitarias y compilación; no con dos iPhones reales.
+## App Android
+Mismo protocolo y misma regla R que iOS. Código en `android/app/src/main/java/com/motobridge/android/net/`: `InternetRelayPacket.kt` (códec, `InternetEndpoint`, `LocalOriginTracker`), `InternetTransport.kt` (UDP con `DatagramSocket`) e `InternetNetworkWatcher.kt` (`ConnectivityManager.NetworkCallback`, reconecta al pasar de WiFi a datos).
+- **Configuración** (pantalla de configuración): "Conectar por internet" (apagado por defecto), "Servidor (host:puerto)" y "Código de grupo", guardados en SharedPreferences (`internetEnabled`, `internetServer`, `internetGroupCode`). Los cambios de texto se aplican 1 s después de dejar de escribir. El estado ("Internet: Conectado · 48 ms · 1 rider") aparece en la pantalla principal y en la configuración.
+- **Con la pantalla apagada** corre dentro del `BridgeService` en primer plano existente (WakeLock y WifiLock).
+- **Permisos**: `INTERNET` y `ACCESS_NETWORK_STATE`.
+- **Pruebas**: `InternetRelayTest` (mismos vectores que `InternetRelayTests.swift`) y `InternetRelayE2ETest`, que solo corre con `RELAY_HOST`, `RELAY_PORT` y `RELAY_GROUP` en el entorno.
+- Sin cifrado, igual que iOS.

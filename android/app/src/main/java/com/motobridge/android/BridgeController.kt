@@ -8,7 +8,11 @@ import androidx.compose.runtime.setValue
 import com.motobridge.android.audio.AudioIO
 import com.motobridge.android.audio.OpusCodec
 import com.motobridge.android.audio.PcmCodec
+import com.motobridge.android.net.InternetEndpoint
+import com.motobridge.android.net.InternetNetworkWatcher
+import com.motobridge.android.net.InternetTransport
 import com.motobridge.android.net.KeyValueStore
+import com.motobridge.android.net.LocalOriginTracker
 import com.motobridge.android.net.LocalNetworkTransport
 import com.motobridge.android.net.RiderName
 import com.motobridge.android.net.RiderNamePromptPolicy
@@ -130,7 +134,7 @@ class BridgeController(context: Context) {
     val connectionHint: String
         get() {
             val peers = peerName?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() } ?: emptyList()
-            if (!isRunning || peers.isNotEmpty()) return ""
+            if (!isRunning || peers.isNotEmpty() || internetPeerNames.isNotEmpty()) return ""
             return "Buscando riders… Todos deben estar en la MISMA red WiFi (o el mismo hotspot) con el bridge iniciado. Para incluir iPhones, uno debe activar el modo Puente."
         }
 
@@ -336,7 +340,7 @@ class BridgeController(context: Context) {
         val payload = text.toByteArray(Charsets.UTF_8)
         val channeled = com.motobridge.android.net.VoiceChannel.wrap(payload, com.motobridge.android.net.VoiceChannel.PRESENCE, 0)
         val toSend = if (meshEnabled) mesh.wrapOutgoing(channeled) else channeled
-        transport.sendAudio(toSend, toSend.size)
+        sendOut(toSend)
     }
 
     // MARK: Modo Rescate (localizar persona atrapada sin GPS)
@@ -425,7 +429,7 @@ class BridgeController(context: Context) {
                 com.motobridge.android.net.VoiceChannel.wrap(raw, channelType, target)
             }
             val toSend = if (meshEnabled) mesh.wrapOutgoing(channeled) else channeled
-            transport.sendAudio(toSend, toSend.size)
+            sendOut(toSend)
         }
         audio.onLevel = { level -> inputLevel = level }
     }
@@ -464,15 +468,169 @@ class BridgeController(context: Context) {
                 prefs.edit().putBoolean(RiderName.KEY_COLLISION, true).apply()
                 namePendingApply = true
             }
-            knownPeers = newSet
-            capabilities.retainNeighbors(newSet)
+            localPeerNames = newSet
+            retainCapabilityNeighbors()
             peerName = name
             // Radar: sembrar con los peers conectados (verde). El presence refina saltos.
             for (r in newSet) noteRiderSeen(r, 0)
-            riderSignals = riderSignals.filter { newSet.contains(it.name) }
+            riderSignals = riderSignals.filter { newSet.contains(it.name) || internetPeerNames.contains(it.name) }
         }
         transport.onEvent = { line ->
             events = (listOf(timestamp() + " · " + line) + events).take(12)
+        }
+    }
+
+
+    // MARK: - Internet (relay)
+
+    /** Envía a la red local y, si está activo, también al relay de internet. */
+    private fun sendOut(toSend: ByteArray) {
+        transport.sendAudio(toSend, toSend.size)
+        internetTransport?.sendAudio(toSend, toSend.size)
+    }
+
+    private var internetTransport: InternetTransport? = null
+    private var internetWatcher: InternetNetworkWatcher? = null
+    /** Orígenes oídos por la red local (regla R: la red local gana por origen). */
+    private val localOrigins = LocalOriginTracker()
+    private val internetNeighborIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    private var internetCodeInvalid by mutableStateOf(false)
+    private var internetApplyRunnable: Runnable? = null
+
+    /** "Conectar por internet": apagado por defecto. Sin cifrado de extremo a extremo. */
+    var internetEnabled by mutableStateOf(prefs.getBoolean("internetEnabled", false)); private set
+    var internetServer by mutableStateOf(prefs.getString("internetServer", "") ?: ""); private set
+    var internetGroupCode by mutableStateOf(prefs.getString("internetGroupCode", "") ?: ""); private set
+    var internetState by mutableStateOf(TransportState.NOT_CONNECTED); private set
+    var internetLatencyMs by mutableStateOf<Int?>(null); private set
+    var internetPeers by mutableStateOf<List<String>>(emptyList()); private set
+    /** Paquetes de internet descartados porque ese rider se oye por la red local. */
+    var internetDuplicatesDropped by mutableStateOf(0); private set
+
+    fun updateInternetEnabled(on: Boolean) {
+        internetEnabled = on
+        prefs.edit().putBoolean("internetEnabled", on).apply()
+        applyInternetTransport()
+    }
+
+    fun updateInternetServer(text: String) {
+        internetServer = text
+        prefs.edit().putString("internetServer", text).apply()
+        scheduleInternetApply()
+    }
+
+    fun updateInternetGroupCode(text: String) {
+        internetGroupCode = text
+        prefs.edit().putString("internetGroupCode", text).apply()
+        scheduleInternetApply()
+    }
+
+    /** Texto de Ajustes: esperar 1 s a que termine de escribir (el relay limita los REGISTER). */
+    private fun scheduleInternetApply() {
+        internetApplyRunnable?.let { uiHandler.removeCallbacks(it) }
+        val r = Runnable { applyInternetTransport() }
+        internetApplyRunnable = r
+        uiHandler.postDelayed(r, 1000)
+    }
+
+    private fun internetConfigValid() =
+        InternetEndpoint.parse(internetServer) != null && internetGroupCode.trim().isNotEmpty()
+
+    private fun applyInternetTransport() {
+        internetApplyRunnable?.let { uiHandler.removeCallbacks(it) }
+        internetApplyRunnable = null
+        internetWatcher?.stop(); internetWatcher = null
+        internetTransport?.let { old ->
+            old.onState = null; old.onPeers = null; old.onAudio = null
+            old.onEvent = null; old.onLatency = null; old.onInvalidGroup = null
+            old.stop()
+        }
+        internetTransport = null
+        internetCodeInvalid = false
+        internetState = TransportState.NOT_CONNECTED
+        internetLatencyMs = null
+        internetPeers = emptyList()
+        internetPeerNames = emptySet()
+        internetNeighborIds.clear()
+        retainCapabilityNeighbors()
+        localOrigins.removeAll()
+        val ep = InternetEndpoint.parse(internetServer)
+        val code = internetGroupCode.trim()
+        if (internetEnabled && isRunning && ep != null && code.isNotEmpty()) {
+            val t = InternetTransport(ep.host, ep.port, code, deviceUid, localName, mesh.localOriginId)
+            wireInternetTransport(t)
+            internetTransport = t
+            t.start()
+            internetWatcher = InternetNetworkWatcher(appContext,
+                onAvailable = { sig -> t.onNetworkAvailable(sig) },
+                onLost = { t.onNetworkLost() }).also { it.start() }
+        }
+    }
+
+    /** Estado del enlace por internet para la UI ("" si está apagado). */
+    val internetStatusText: String
+        get() {
+            if (!internetEnabled) return ""
+            return when {
+                !internetConfigValid() -> "Internet: falta servidor (host:puerto) o código"
+                internetCodeInvalid -> "Internet: Código no válido"
+                !isRunning -> "Internet: se conecta al iniciar el bridge"
+                else -> when (internetState) {
+                    TransportState.CONNECTED -> {
+                        var t = "Internet: Conectado"
+                        internetLatencyMs?.let { t += " · $it ms" }
+                        t + " · ${internetPeers.size} rider${if (internetPeers.size == 1) "" else "s"}"
+                    }
+                    TransportState.CONNECTING -> "Internet: Conectando…"
+                    TransportState.NOT_CONNECTED -> "Internet: Sin conexión"
+                }
+            }
+        }
+
+    private fun retainCapabilityNeighbors() {
+        val ids = HashSet<String>(localPeerNames)
+        synchronized(internetNeighborIds) { ids.addAll(internetNeighborIds) }
+        capabilities.retainNeighbors(ids)
+    }
+
+    private fun wireInternetTransport(t: InternetTransport) {
+        t.onAudio = { neighborId, data ->
+            // Regla R: si ese rider se oye por la red local, el camino internet se descarta.
+            val origin = neighborId.removePrefix("i:").toLongOrNull(16)?.toInt()
+            if (origin != null && localOrigins.isActiveLocal(origin)) {
+                uiHandler.post { internetDuplicatesDropped++ }
+            } else {
+                internetNeighborIds.add(neighborId)
+                if (meshEnabled) {
+                    // Dedupe por originId+packetId; lo de internet nunca se reenvía (sin puente).
+                    val inc = mesh.processIncoming(data)
+                    if (inc != null && inc.isNew) playChanneled(neighborId, inc.payload, inc.hops)
+                } else {
+                    playChanneled(neighborId, data, 0)
+                }
+            }
+        }
+        t.onState = { s -> uiHandler.post { internetState = s } }
+        t.onLatency = { ms -> uiHandler.post { internetLatencyMs = ms } }
+        t.onInvalidGroup = { uiHandler.post { internetCodeInvalid = true } }
+        t.onPeers = { names ->
+            uiHandler.post {
+                val set = names.toSet()
+                val added = set - knownPeers
+                if (added.isNotEmpty() && knownPeers.isNotEmpty() && isRunning) {
+                    com.motobridge.android.audio.ChimePlayer.play(com.motobridge.android.audio.ChimePlayer.Kind.CONNECTED)
+                }
+                for (r in added) notifyRiderConnected(r)
+                if (autoIntercom && knownPeers.isEmpty() && set.isNotEmpty()) updateTransmitting(true)
+                internetPeerNames = set
+                internetPeers = names
+                if (names.isEmpty()) internetNeighborIds.clear()
+                retainCapabilityNeighbors()
+                riderSignals = riderSignals.filter { localPeerNames.contains(it.name) || set.contains(it.name) }
+            }
+        }
+        t.onEvent = { line ->
+            uiHandler.post { events = (listOf(timestamp() + " · [Internet] " + line) + events).take(12) }
         }
     }
 
@@ -485,6 +643,8 @@ class BridgeController(context: Context) {
                 is com.motobridge.android.net.PresenceCodec.Result.Ok -> {
                     val info = r.parsed
                     capabilities.update(peerId, info, direct = hops == 0)
+                    // Regla R: presencia por la red local marca ese origen como activo local.
+                    if (!peerId.startsWith("i:")) info.originId?.let { localOrigins.noteLocalPresence(it.toInt()) }
                     if (info.isLegacy) {
                         val before = legacyPeers.count()
                         legacyPeers.noteLegacy(info.name)
@@ -549,7 +709,9 @@ class BridgeController(context: Context) {
         }
     }
 
-    private var knownPeers: Set<String> = emptySet()
+    private var localPeerNames: Set<String> = emptySet()
+    private var internetPeerNames: Set<String> = emptySet()
+    private val knownPeers: Set<String> get() = localPeerNames + internetPeerNames
 
     private var tts: android.speech.tts.TextToSpeech? = null
     private var ttsReady = false
@@ -637,6 +799,7 @@ class BridgeController(context: Context) {
         BridgeService.start(appContext)
         detectAudioQuality()
         transport.start()
+        applyInternetTransport()
         if (walkieMode) {
             // Modo Walkie-Talkie: altavoz + micrófono del teléfono, manos libres.
             // Pensado para campismo, cuevas y emergencias (sin audífonos).
@@ -672,8 +835,10 @@ class BridgeController(context: Context) {
         stopFocusTimer()
         audioFocus = AudioFocusState.MUSIC
         updateTransmitting(false)
-        knownPeers = emptySet()
+        localPeerNames = emptySet()
+        internetPeerNames = emptySet()
         transport.stop()
+        applyInternetTransport()   // isRunning=false: detiene el transporte de internet
         audio.stop()
         routeToMedia() // restaurar modo normal al salir
         BridgeService.stop(appContext) // quitar servicio en primer plano
@@ -830,7 +995,7 @@ class BridgeController(context: Context) {
         val payload = clean.toByteArray(Charsets.UTF_8)
         val channeled = com.motobridge.android.net.VoiceChannel.wrapSubgroup(payload, targets, true)
         val toSend = if (meshEnabled) mesh.wrapOutgoing(channeled) else channeled
-        transport.sendAudio(toSend, toSend.size)
+        sendOut(toSend)
         if (ttsReady) tts?.speak("Mensaje enviado al grupo $subgroup", android.speech.tts.TextToSpeech.QUEUE_ADD, null, "txt-tx")
     }
 
@@ -864,7 +1029,7 @@ class BridgeController(context: Context) {
         val payload = clean.toByteArray(Charsets.UTF_8)
         val channeled = com.motobridge.android.net.VoiceChannel.wrap(payload, com.motobridge.android.net.VoiceChannel.TEXT, target)
         val toSend = if (meshEnabled) mesh.wrapOutgoing(channeled) else channeled
-        transport.sendAudio(toSend, toSend.size)
+        sendOut(toSend)
         lastMessageDeliveredTo = emptyList()
         lastMessageStatus = "Enviado · esperando confirmación…"
         val who = if (privateTo != null) "a $privateTo" else "al grupo"
@@ -876,7 +1041,7 @@ class BridgeController(context: Context) {
         if (!isRunning) return
         val channeled = com.motobridge.android.net.VoiceChannel.wrap(ByteArray(0), com.motobridge.android.net.VoiceChannel.ACK, myNameId)
         val toSend = if (meshEnabled) mesh.wrapOutgoing(channeled) else channeled
-        transport.sendAudio(toSend, toSend.size)
+        sendOut(toSend)
     }
 
     /** Procesa un acuse de recibo: marca que ese rider recibió el mensaje. */

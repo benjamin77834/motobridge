@@ -3,13 +3,13 @@
 
     <!-- Micrófono para capturar la voz -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- Red: sockets UDP en red local -->
+    <!-- Red: sockets UDP (red local y relay de internet) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- mDNS/Bonjour (NsdManager) necesita multicast -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <!-- Para descubrimiento de dispositivos cercanos en Android 13+ (opcional) -->
+    <!-- Detectar el cambio WiFi/datos para reconectar el transporte por internet -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Notificaciones (Android 13+): avisar cuando un rider se conecta -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

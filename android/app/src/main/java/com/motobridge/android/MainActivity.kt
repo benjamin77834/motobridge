@@ -182,6 +182,7 @@ private fun MainControls(controller: BridgeController, onSettings: () -> Unit) {
             ) {
                 Text(if (controller.isRunning) "DETENER" else "INICIAR BRIDGE", fontWeight = FontWeight.Bold)
             }
+            InternetStatusLine(controller)
             if (controller.connectionHint.isNotEmpty()) {
                 Text("ℹ️ ${controller.connectionHint}", fontSize = 12.sp, color = Color(0xFF8AB4F8))
             }
@@ -512,6 +513,24 @@ private fun MainControls(controller: BridgeController, onSettings: () -> Unit) {
     }
 }
 
+/** Punto de color + texto del enlace por internet (nada si está apagado). */
+@Composable
+private fun InternetStatusLine(controller: BridgeController) {
+    val text = controller.internetStatusText
+    if (text.isEmpty()) return
+    val color = when {
+        !controller.isRunning -> Color.Gray
+        controller.internetState == TransportState.CONNECTED -> Color(0xFF34C759)
+        controller.internetState == TransportState.CONNECTING -> Color(0xFFFFCC00)
+        else -> Color(0xFFFF3B30)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(color))
+        Spacer(Modifier.width(8.dp))
+        Text(text, fontSize = 12.sp)
+    }
+}
+
 /** Pantalla de configuración (todo el setup). */
 @Composable
 private fun SettingsControls(controller: BridgeController) {
@@ -536,6 +555,30 @@ private fun SettingsControls(controller: BridgeController) {
         }
     }
 
+    // Internet (relay UDP): apagado por defecto. Sin cifrado de extremo a extremo.
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Conectar por internet", fontWeight = FontWeight.Bold)
+                    Text("Para hablar con riders lejos, por un servidor relay. El audio viaja sin cifrar.",
+                         fontSize = 11.sp, color = Color.Gray)
+                }
+                Switch(checked = controller.internetEnabled, onCheckedChange = { controller.updateInternetEnabled(it) })
+            }
+            OutlinedTextField(
+                value = controller.internetServer, onValueChange = { controller.updateInternetServer(it) },
+                label = { Text("Servidor (host:puerto)") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = controller.internetGroupCode, onValueChange = { controller.updateInternetGroupCode(it) },
+                label = { Text("Código de grupo") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            InternetStatusLine(controller)
+        }
+    }
     // Nivel de micrófono
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -50,6 +50,10 @@ android {
     buildFeatures {
         compose = true
     }
+    testOptions {
+        // Log.* de android.util devuelve valores por defecto en pruebas JVM.
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
