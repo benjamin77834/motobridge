@@ -46,6 +46,7 @@
 		7D24130E22540C70E52D7195 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5C5059A7A9A5DD05947BACC5 /* Assets.xcassets */; };
 		7EB987D563DF96ADB3415DD6 /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55E6385A12EBE37701B09D39 /* Haptics.swift */; };
 		812A8AAB303C189CBEE8B926 /* WatchRemoteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EBDEDE97283D3270953C592 /* WatchRemoteModel.swift */; };
+		A1C0DE01000000000000AA01 /* InternetPathSelector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE02000000000000AA02 /* InternetPathSelector.swift */; };
 		86D2281F187876FEAC50754F /* LocalOriginTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5902AEB1E7B0D2770B4263 /* LocalOriginTracker.swift */; };
 		89DB8051D90B9BB7AA5A6478 /* IntercomDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DFB6FCF0D1AE67FB56C4653 /* IntercomDevice.swift */; };
 		8D22C5026EA644FB635B06B8 /* VoiceChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C3726FFE5A6F2DDD1CA3F1F /* VoiceChannel.swift */; };
@@ -158,6 +159,7 @@
 		EA818FD4C3ED59E4327853E0 /* PeerCapabilities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerCapabilities.swift; sourceTree = "<group>"; };
 		EE2D89AD4B5E0D89AFF83AC2 /* MultipeerLinkLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultipeerLinkLogic.swift; sourceTree = "<group>"; };
 		F0F5EBBFF689FECB6D882917 /* InternetRelayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InternetRelayTests.swift; sourceTree = "<group>"; };
+		A1C0DE02000000000000AA02 /* InternetPathSelector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InternetPathSelector.swift; sourceTree = "<group>"; };
 		FB5902AEB1E7B0D2770B4263 /* LocalOriginTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalOriginTracker.swift; sourceTree = "<group>"; };
 		FC10E228F756A59AB17CCE5A /* RadarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RadarView.swift; sourceTree = "<group>"; };
 		FFD17445A42748BADDC08595 /* AudioDiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDiagnosticsView.swift; sourceTree = "<group>"; };
@@ -322,6 +324,7 @@
 				834F8FF3090ABA06490BF1D6 /* InternetRelayPacket.swift */,
 				0EFD9953555DF0787DA48DE9 /* InternetTransport.swift */,
 				1F58EC3B8B3DA3607714FBB1 /* LocalNetworkTransport.swift */,
+				A1C0DE02000000000000AA02 /* InternetPathSelector.swift */,
 				FB5902AEB1E7B0D2770B4263 /* LocalOriginTracker.swift */,
 				236CBD4CDDBC2A7F5CD55EDB /* MeshRelay.swift */,
 				EE2D89AD4B5E0D89AFF83AC2 /* MultipeerLinkLogic.swift */,
@@ -650,6 +653,7 @@
 				BF7CD935E61DD05E4EBF4A64 /* InternetRelayPacket.swift in Sources */,
 				9631EE230153F0904D8D39F4 /* InternetTransport.swift in Sources */,
 				551D13D3C201F1815B6D078F /* LocalNetworkTransport.swift in Sources */,
+				A1C0DE01000000000000AA01 /* InternetPathSelector.swift in Sources */,
 				86D2281F187876FEAC50754F /* LocalOriginTracker.swift in Sources */,
 				D03330360E1BB3E99C824D32 /* Logger.swift in Sources */,
 				BB3AB2390E656EF8DC3239DE /* MeshRelay.swift in Sources */,

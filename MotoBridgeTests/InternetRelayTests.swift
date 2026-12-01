@@ -1,4 +1,5 @@
 import XCTest
+import Network
 @testable import MotoBridge
 
 final class InternetRelayTests: XCTestCase {
@@ -72,5 +73,189 @@ final class InternetRelayTests: XCTestCase {
         XCTAssertNil(InternetEndpoint.parse("h:"))
         XCTAssertNil(InternetEndpoint.parse("h:80a"))
         XCTAssertEqual(InternetEndpoint.parse("h:65535")?.port, 65535)
+    }
+}
+
+final class InternetPathSelectorTests: XCTestCase {
+    private var now = Date(timeIntervalSince1970: 1000)
+    private lazy var sel = InternetPathSelector(clock: { self.now })
+    private func advance(_ s: TimeInterval) { now = now.addingTimeInterval(s) }
+    /// Presencia cada 2 s durante `seconds` por el/los caminos indicados.
+    private func beat(_ seconds: Int, origin: UInt32 = 7, local: Bool, internet: Bool = true) {
+        var t = 0
+        while t < seconds {
+            if local { sel.noteLocal(origin: origin) }
+            if internet { sel.noteInternet(origin: origin) }
+            advance(2); t += 2
+        }
+    }
+
+    func testNeverSeenLocallyGoesInternet() {
+        sel.noteInternet(origin: 7)
+        XCTAssertEqual(sel.path(origin: 7), .internet)
+        XCTAssertTrue(sel.shouldSendInternet(rosterCount: 1))
+    }
+
+    func testStaysInternetUntilTenSecondsOfStableLocal() {
+        beat(8, local: true)                       // 8 s de presencia local
+        sel.noteInternet(origin: 7)
+        XCTAssertEqual(sel.path(origin: 7), .internet)
+        XCTAssertTrue(sel.shouldSendInternet(rosterCount: 1))
+        beat(4, local: true)                       // ya 12 s
+        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        XCTAssertEqual(sel.path(origin: 7), .local)
+        XCTAssertFalse(sel.shouldSendInternet(rosterCount: 1))   // todos cerca: cero audio
+    }
+
+    func testLocalLossSwitchesToInternetAfterThreeSeconds() {
+        beat(12, local: true)
+        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        XCTAssertEqual(sel.path(origin: 7), .local)
+        advance(2.9); sel.noteInternet(origin: 7)
+        XCTAssertFalse(sel.shouldSendInternet(rosterCount: 1))
+        advance(0.2); sel.noteInternet(origin: 7)
+        XCTAssertEqual(sel.path(origin: 7), .internet)
+        XCTAssertTrue(sel.shouldSendInternet(rosterCount: 1))
+    }
+
+    func testGapRestartsTheTenSecondCount() {
+        beat(12, local: true)
+        sel.noteLocal(origin: 7)
+        advance(5)                                 // hueco > 3 s sin evaluar el camino
+        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        XCTAssertEqual(sel.path(origin: 7), .internet)
+        beat(6, local: true)
+        XCTAssertEqual(sel.path(origin: 7), .internet)   // solo ~6 s estables
+        beat(6, local: true)
+        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        XCTAssertEqual(sel.path(origin: 7), .local)
+    }
+
+    func testOneFarMemberOpensTheGate() {
+        beat(14, origin: 1, local: true)
+        beat(0, origin: 2, local: false)
+        sel.noteLocal(origin: 1); sel.noteInternet(origin: 1); sel.noteInternet(origin: 2)
+        XCTAssertEqual(sel.path(origin: 1), .local)
+        XCTAssertEqual(sel.path(origin: 2), .internet)
+        XCTAssertTrue(sel.shouldSendInternet(rosterCount: 2))
+    }
+
+    func testUnknownRosterMemberOpensTheGate() {
+        beat(14, local: true)
+        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        XCTAssertFalse(sel.shouldSendInternet(rosterCount: 1))
+        XCTAssertTrue(sel.shouldSendInternet(rosterCount: 2))   // alguien sin presencia aún
+    }
+
+    func testMemberExpiresAndEmptyGroupSendsNothing() {
+        XCTAssertFalse(sel.shouldSendInternet(rosterCount: 0))
+        sel.noteInternet(origin: 9)
+        XCTAssertTrue(sel.isMember(origin: 9))
+        advance(10.5)
+        XCTAssertFalse(sel.isMember(origin: 9))
+        XCTAssertFalse(sel.shouldSendInternet(rosterCount: 0))
+    }
+
+    func testReceiverDedupeWindowIsThreeSeconds() {
+        sel.noteLocal(origin: 7)
+        advance(2.9)
+        XCTAssertTrue(sel.isActiveLocal(origin: 7))
+        advance(0.2)
+        XCTAssertFalse(sel.isActiveLocal(origin: 7))
+    }
+}
+
+/// Extremo a extremo contra un relay real. Solo corre con RELAY_HOST, RELAY_PORT y RELAY_GROUP
+/// en el entorno (TEST_RUNNER_RELAY_* con xcodebuild); si no, se omite. Nada se guarda en el repo.
+final class InternetPathE2ETests: XCTestCase {
+    func testNoAudioOverInternetWhileLocalThenAudioWhenFar() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let host = env["RELAY_HOST"], let group = env["RELAY_GROUP"] else {
+            throw XCTSkip("Sin RELAY_HOST/RELAY_GROUP")
+        }
+        let port = UInt16(env["RELAY_PORT"] ?? "47800") ?? 47800
+        let bOrigin: UInt32 = 0x0B0B0B0B
+        var now = Date(timeIntervalSince1970: 5000)
+        let selector = InternetPathSelector(clock: { now })
+        var roster = 0
+        let lock = NSLock()
+        let queue = DispatchQueue(label: "e2e.b")
+
+        // B: cliente crudo del grupo.
+        var bRelay: [(UInt32, Data)] = []
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: .udp)
+        let bReady = expectation(description: "B registrado")
+        func recv() {
+            conn.receiveMessage { data, _, _, err in
+                if let data, let msg = InternetRelayPacket.decode(data) {
+                    switch msg {
+                    case .registerOK: bReady.fulfill()
+                    case .relay(_, let p, let d): lock.lock(); bRelay.append((p, d)); lock.unlock()
+                    default: break
+                    }
+                }
+                if err == nil { recv() }
+            }
+        }
+        conn.stateUpdateHandler = { st in
+            if case .ready = st {
+                recv()
+                conn.send(content: InternetRelayPacket.encodeRegister(group: group, uid: "e2e-b-\(UUID().uuidString.prefix(8))", name: "E2E-B"),
+                          completion: .contentProcessed { _ in })
+            }
+        }
+        conn.start(queue: queue)
+        wait(for: [bReady], timeout: 10)
+
+        // A: el transporte real de la app; el gate replica NetworkBridgeController.sendInternet.
+        let a = InternetTransport(host: host, port: port, group: group, originId: 0x0A0A0A0A)
+        let aUp = expectation(description: "A conectado")
+        aUp.assertForOverFulfill = false
+        a.onStateChange = { if $0 == .connected { aUp.fulfill() } }
+        a.onPeersChange = { _, c in lock.lock(); roster = c.count; lock.unlock() }
+        a.onAudioData = { _, nid in
+            if let o = UInt32(nid.dropFirst(2), radix: 16) { selector.noteInternet(origin: o) }
+        }
+        a.start()
+        defer { a.stop(); conn.cancel() }
+        wait(for: [aUp], timeout: 10)
+
+        func bSend() {
+            conn.send(content: InternetRelayPacket.encodeRelay(origin: bOrigin, packet: UInt32.random(in: 1...1_000_000), data: Data("b".utf8)),
+                      completion: .contentProcessed { _ in })
+        }
+        func sendFromA(_ tag: String, alwaysSend: Bool = false) {
+            lock.lock(); let r = roster; lock.unlock()
+            if alwaysSend || selector.shouldSendInternet(rosterCount: r) { a.sendAudio(Data(tag.utf8)) }
+        }
+        func count(_ tag: String) -> Int {
+            lock.lock(); defer { lock.unlock() }
+            return bRelay.filter { $0.1 == Data(tag.utf8) }.count
+        }
+        // Espera a que A conozca el roster y a B como miembro (B manda un paquete).
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline {
+            bSend(); Thread.sleep(forTimeInterval: 0.3)
+            lock.lock(); let r = roster; lock.unlock()
+            if r == 1, selector.isMember(origin: bOrigin) { break }
+        }
+        XCTAssertTrue(selector.isMember(origin: bOrigin))
+
+        // 1) Presencia local simulada estable (>10 s): cero audio por internet, la presencia sí sale.
+        for _ in 0..<7 { selector.noteLocal(origin: bOrigin); now = now.addingTimeInterval(2); selector.noteInternet(origin: bOrigin) }
+        selector.noteLocal(origin: bOrigin)
+        XCTAssertEqual(selector.path(origin: bOrigin), .local)
+        for _ in 0..<5 { sendFromA("voz-cerca"); Thread.sleep(forTimeInterval: 0.02) }
+        sendFromA("presencia", alwaysSend: true)
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertEqual(count("voz-cerca"), 0, "con B cerca no debe salir audio por internet")
+        XCTAssertEqual(count("presencia"), 1, "la presencia sí sale siempre")
+
+        // 2) Sin presencia local (B se alejó): el audio sale por internet.
+        now = now.addingTimeInterval(4); selector.noteInternet(origin: bOrigin)
+        XCTAssertEqual(selector.path(origin: bOrigin), .internet)
+        for _ in 0..<5 { sendFromA("voz-lejos"); Thread.sleep(forTimeInterval: 0.02) }
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertEqual(count("voz-lejos"), 5, "con B lejos el audio debe llegar por internet")
     }
 }

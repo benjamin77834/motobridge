@@ -334,6 +334,9 @@ struct NetworkBridgeView: View {
         case .notConnected: return .red
         }
     }
+    private static func formatBytes(_ n: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
+    }
     private var internetStatusRow: some View {
         HStack(spacing: 8) {
             Circle().fill(internetStatusColor).frame(width: 10, height: 10)
@@ -515,6 +518,13 @@ struct NetworkBridgeView: View {
                             .shadow(color: ledColor(sig.level).opacity(0.7), radius: 4)
                         Text(sig.name).font(.subheadline.weight(.semibold))
                         Spacer()
+                        if let path = sig.path, sig.level != .lost {
+                            Text(path)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background((path == "Cerca" ? Color.green : Color.blue).opacity(0.2),
+                                            in: Capsule())
+                        }
                         Text(ledLabel(sig.level, hops: sig.hops))
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -1083,6 +1093,12 @@ struct NetworkBridgeView: View {
                     .textInputAutocapitalization(.never)
                     .disabled(!controller.internetEnabled)
                 if controller.internetEnabled { internetStatusRow }
+                if controller.internetEnabled {
+                    Text("Datos por internet (sesión): ↑ \(Self.formatBytes(controller.internetBytesSent)) · ↓ \(Self.formatBytes(controller.internetBytesReceived))")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Text("Solo se usa internet para riders que no están cerca.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
                 Text("Sin cifrado de extremo a extremo (prueba)")
                     .font(.caption2).foregroundStyle(.secondary)
             }

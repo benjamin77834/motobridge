@@ -70,6 +70,11 @@ class InternetTransport(
     private var pathSatisfied = true
     private var pathSig: String? = null
     private var hadLoss = false
+    private val usageSent = java.util.concurrent.atomic.AtomicLong()
+    private val usageReceived = java.util.concurrent.atomic.AtomicLong()
+    /** Datos usados (datagramas + 28 bytes de cabeceras IP/UDP por datagrama). */
+    val dataSent: Long get() = usageSent.get()
+    val dataReceived: Long get() = usageReceived.get()
 
     // MARK: - Control
 
@@ -193,6 +198,7 @@ class InternetTransport(
                     val p = DatagramPacket(buf, buf.size)
                     s.receive(p)
                     if (gen != generation) break
+                    usageReceived.addAndGet(p.length + 28L)
                     val msg = InternetRelayPacket.decode(p.data, p.length) ?: continue
                     if (msg is InternetRelayPacket.Message.Relay) {
                         // Camino de audio: sin pasar por el ejecutor.
@@ -216,6 +222,7 @@ class InternetTransport(
     private fun dp(data: ByteArray) = DatagramPacket(data, data.size)
 
     private fun sendOn(s: DatagramSocket, data: ByteArray) {
+        usageSent.addAndGet(data.size + 28L)
         try { s.send(dp(data)) } catch (e: Exception) {
             if (!s.isClosed) Log.w(TAG, "send error: ${e.message}")
         }

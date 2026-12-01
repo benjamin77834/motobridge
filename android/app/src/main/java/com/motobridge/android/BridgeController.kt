@@ -12,7 +12,7 @@ import com.motobridge.android.net.InternetEndpoint
 import com.motobridge.android.net.InternetNetworkWatcher
 import com.motobridge.android.net.InternetTransport
 import com.motobridge.android.net.KeyValueStore
-import com.motobridge.android.net.LocalOriginTracker
+import com.motobridge.android.net.InternetPathSelector
 import com.motobridge.android.net.LocalNetworkTransport
 import com.motobridge.android.net.RiderName
 import com.motobridge.android.net.RiderNamePromptPolicy
@@ -291,6 +291,8 @@ class BridgeController(context: Context) {
         var lastSeen: Long,
         var altitudeMeters: Double? = null,
         var batteryPercent: Int? = null,
+        /** Con internet activo: "Cerca" o "Internet". null = n/d. */
+        val path: String? = null,
     ) {
         enum class Level { NEAR, FAR, LOST }
         fun level(): Level {
@@ -340,7 +342,7 @@ class BridgeController(context: Context) {
         val payload = text.toByteArray(Charsets.UTF_8)
         val channeled = com.motobridge.android.net.VoiceChannel.wrap(payload, com.motobridge.android.net.VoiceChannel.PRESENCE, 0)
         val toSend = if (meshEnabled) mesh.wrapOutgoing(channeled) else channeled
-        sendOut(toSend)
+        sendOut(toSend, alwaysSend = true)   // la presencia siempre sale por internet (mínima)
     }
 
     // MARK: Modo Rescate (localizar persona atrapada sin GPS)
@@ -393,6 +395,7 @@ class BridgeController(context: Context) {
             override fun run() {
                 if (!isRunning) return
                 sendPresence()
+                refreshInternetPathsAndUsage()
                 riderSignals = riderSignals.toList() // refresca para recalcular LED
                 h.postDelayed(this, 2000)
             }
@@ -483,16 +486,46 @@ class BridgeController(context: Context) {
 
     // MARK: - Internet (relay)
 
-    /** Envía a la red local y, si está activo, también al relay de internet. */
-    private fun sendOut(toSend: ByteArray) {
+    /**
+     * Envía a la red local y, si está activo, al relay de internet solo si algún miembro del
+     * grupo no se alcanza por el camino local. La presencia (alwaysSend) siempre sale.
+     */
+    private fun sendOut(toSend: ByteArray, alwaysSend: Boolean = false) {
         transport.sendAudio(toSend, toSend.size)
-        internetTransport?.sendAudio(toSend, toSend.size)
+        val t = internetTransport ?: return
+        if (alwaysSend || pathSelector.shouldSendInternet(internetRosterCount)) t.sendAudio(toSend, toSend.size)
+    }
+    /** Actualiza "Cerca"/"Internet" por rider y los datos usados. Corre en main cada 2 s. */
+    private fun refreshInternetPathsAndUsage() {
+        riderSignals = riderSignals.map { sig ->
+            var label: String? = null
+            val origin = riderOrigins[sig.name]
+            if (internetEnabled && origin != null) {
+                label = if (pathSelector.isMember(origin)) {
+                    if (pathSelector.path(origin) == InternetPathSelector.Path.LOCAL) "Cerca" else "Internet"
+                } else if (pathSelector.isActiveLocal(origin)) "Cerca" else null
+            }
+            if (sig.path == label) sig else sig.copy(path = label)
+        }
+        val t = internetTransport
+        val sent = internetUsageBase.first + (t?.dataSent ?: 0L)
+        val received = internetUsageBase.second + (t?.dataReceived ?: 0L)
+        if (internetBytesSent != sent) internetBytesSent = sent
+        if (internetBytesReceived != received) internetBytesReceived = received
     }
 
     private var internetTransport: InternetTransport? = null
     private var internetWatcher: InternetNetworkWatcher? = null
     /** Orígenes oídos por la red local (regla R: la red local gana por origen). */
-    private val localOrigins = LocalOriginTracker()
+    private val pathSelector = InternetPathSelector()
+    /** Riders que el relay reporta en el grupo (sin mí). Se lee desde hilos de audio. */
+    @Volatile private var internetRosterCount = 0
+    /** Origen (ID= de la presencia) por nombre de rider. */
+    private val riderOrigins = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    /** Datos usados por internet en esta sesión (con cabeceras IP/UDP estimadas). */
+    var internetBytesSent by mutableStateOf(0L); private set
+    var internetBytesReceived by mutableStateOf(0L); private set
+    private var internetUsageBase = Pair(0L, 0L)
     private val internetNeighborIds = java.util.Collections.synchronizedSet(HashSet<String>())
     private var internetCodeInvalid by mutableStateOf(false)
     private var internetApplyRunnable: Runnable? = null
@@ -541,6 +574,7 @@ class BridgeController(context: Context) {
         internetApplyRunnable = null
         internetWatcher?.stop(); internetWatcher = null
         internetTransport?.let { old ->
+            internetUsageBase = Pair(internetUsageBase.first + old.dataSent, internetUsageBase.second + old.dataReceived)
             old.onState = null; old.onPeers = null; old.onAudio = null
             old.onEvent = null; old.onLatency = null; old.onInvalidGroup = null
             old.stop()
@@ -553,7 +587,8 @@ class BridgeController(context: Context) {
         internetPeerNames = emptySet()
         internetNeighborIds.clear()
         retainCapabilityNeighbors()
-        localOrigins.removeAll()
+        pathSelector.removeAll()
+        internetRosterCount = 0
         val ep = InternetEndpoint.parse(internetServer)
         val code = internetGroupCode.trim()
         if (internetEnabled && isRunning && ep != null && code.isNotEmpty()) {
@@ -597,7 +632,8 @@ class BridgeController(context: Context) {
         t.onAudio = { neighborId, data ->
             // Regla R: si ese rider se oye por la red local, el camino internet se descarta.
             val origin = neighborId.removePrefix("i:").toLongOrNull(16)?.toInt()
-            if (origin != null && localOrigins.isActiveLocal(origin)) {
+            origin?.let { pathSelector.noteInternet(it) }   // miembro del grupo de internet
+            if (origin != null && pathSelector.isActiveLocal(origin)) {
                 uiHandler.post { internetDuplicatesDropped++ }
             } else {
                 internetNeighborIds.add(neighborId)
@@ -614,6 +650,7 @@ class BridgeController(context: Context) {
         t.onLatency = { ms -> uiHandler.post { internetLatencyMs = ms } }
         t.onInvalidGroup = { uiHandler.post { internetCodeInvalid = true } }
         t.onPeers = { names ->
+            internetRosterCount = names.size
             uiHandler.post {
                 val set = names.toSet()
                 val added = set - knownPeers
@@ -644,7 +681,8 @@ class BridgeController(context: Context) {
                     val info = r.parsed
                     capabilities.update(peerId, info, direct = hops == 0)
                     // Regla R: presencia por la red local marca ese origen como activo local.
-                    if (!peerId.startsWith("i:")) info.originId?.let { localOrigins.noteLocalPresence(it.toInt()) }
+                    if (!peerId.startsWith("i:")) info.originId?.let { pathSelector.noteLocal(it.toInt()) }
+                    info.originId?.let { riderOrigins[info.name] = it.toInt() }
                     if (info.isLegacy) {
                         val before = legacyPeers.count()
                         legacyPeers.noteLegacy(info.name)
@@ -819,6 +857,7 @@ class BridgeController(context: Context) {
             audio.start()
         }
         remote.start()
+        internetUsageBase = Pair(0L, 0L)
         startPresenceTimer()  // radar: latido de presencia
         if (rescueMode) {     // altímetro + brújula para rescate
             rescueSensors.onUpdate = { riderSignals = riderSignals.toList() }

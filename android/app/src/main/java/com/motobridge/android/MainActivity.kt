@@ -261,6 +261,13 @@ private fun MainControls(controller: BridgeController, onSettings: () -> Unit) {
                             Box(Modifier.size(16.dp).clip(CircleShape).background(c))
                             Spacer(Modifier.width(10.dp))
                             Text(sig.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                            sig.path?.let { p ->
+                                if (lvl != BridgeController.RiderSignal.Level.LOST) {
+                                    Text(p, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                                         color = if (p == "Cerca") Color(0xFF34C759) else Color(0xFF0A84FF))
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                            }
                             Text(label, fontSize = 12.sp, color = Color.Gray)
                         }
                         // Modo Rescate: altura (metros + pisos) y batería del otro.
@@ -513,6 +520,11 @@ private fun MainControls(controller: BridgeController, onSettings: () -> Unit) {
     }
 }
 
+private fun formatBytes(n: Long): String = when {
+    n < 1024 -> "$n B"
+    n < 1024 * 1024 -> String.format("%.1f KB", n / 1024.0)
+    else -> String.format("%.1f MB", n / 1048576.0)
+}
 /** Punto de color + texto del enlace por internet (nada si está apagado). */
 @Composable
 private fun InternetStatusLine(controller: BridgeController) {
@@ -577,6 +589,12 @@ private fun SettingsControls(controller: BridgeController) {
                 modifier = Modifier.fillMaxWidth()
             )
             InternetStatusLine(controller)
+            if (controller.internetEnabled) {
+                Text("Datos por internet (sesión): ↑ ${formatBytes(controller.internetBytesSent)} · ↓ ${formatBytes(controller.internetBytesReceived)}",
+                     fontSize = 11.sp, color = Color.Gray)
+                Text("Solo se usa internet para riders que no están cerca.",
+                     fontSize = 11.sp, color = Color.Gray)
+            }
         }
     }
     // Nivel de micrófono

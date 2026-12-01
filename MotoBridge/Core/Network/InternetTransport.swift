@@ -27,6 +27,23 @@ final class InternetTransport: AudioTransport {
     private let uid: String
     private let originId: UInt32
     private let log = Logger.shared
+    /// Datos usados por este transporte (datagramas + 28 bytes de cabeceras IP/UDP).
+    private let usageLock = NSLock()
+    private var usageSent = 0
+    private var usageReceived = 0
+    var dataUsage: (sent: Int, received: Int) {
+        usageLock.lock(); defer { usageLock.unlock() }
+        return (usageSent, usageReceived)
+    }
+    func resetDataUsage() {
+        usageLock.lock(); usageSent = 0; usageReceived = 0; usageLock.unlock()
+    }
+    private func countSent(_ n: Int) {
+        usageLock.lock(); usageSent += n + 28; usageLock.unlock()
+    }
+    private func countReceived(_ n: Int) {
+        usageLock.lock(); usageReceived += n + 28; usageLock.unlock()
+    }
     private let queue = DispatchQueue(label: "com.motobridge.internet")
 
     // Todo lo siguiente se toca solo en `queue`.
@@ -109,6 +126,7 @@ final class InternetTransport: AudioTransport {
             let id = self.nextPacketId
             self.nextPacketId &+= 1
             let pkt = InternetRelayPacket.encodeRelay(origin: self.originId, packet: id, data: data)
+            self.countSent(pkt.count)
             c.send(content: pkt, completion: .contentProcessed { _ in })
         }
     }
@@ -151,6 +169,7 @@ final class InternetTransport: AudioTransport {
     private func receive(on c: NWConnection, gen: Int) {
         c.receiveMessage { [weak self] data, _, _, error in
             guard let self, gen == self.generation else { return }
+            if let data { self.countReceived(data.count) }
             if let data, let msg = InternetRelayPacket.decode(data) { self.handle(msg) }
             if error == nil { self.receive(on: c, gen: gen) }
         }
@@ -158,6 +177,7 @@ final class InternetTransport: AudioTransport {
 
     private func send(_ data: Data) {
         guard connReady, let c = conn else { return }
+        countSent(data.count)
         c.send(content: data, completion: .contentProcessed { _ in })
     }
 
