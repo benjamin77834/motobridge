@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import AudioToolbox
 import Combine
 import MediaPlayer
 import MultipeerConnectivity
@@ -226,6 +227,25 @@ final class NetworkBridgeController: ObservableObject {
 
     /// Al conectar un rider, abrir el micrófono automáticamente (modo intercom).
     @Published var autoIntercom: Bool = true
+
+    /// Vibrar al conectar un rider (UserDefaults, activo por defecto).
+    @Published var vibrateOnConnect: Bool = (UserDefaults.standard.object(forKey: "vibrateOnConnect") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(vibrateOnConnect, forKey: "vibrateOnConnect") }
+    }
+    private var lastVibrateByRider: [String: Date] = [:]
+
+    /// Vibración corta al conectar un rider. No toca la sesión de audio ni el micrófono.
+    /// Una vez por rider: ignora reconexiones del mismo rider en menos de 10 s.
+    private func vibrateForRider(_ rider: String) {
+        guard vibrateOnConnect else { return }
+        let now = Date()
+        if let last = lastVibrateByRider[rider], now.timeIntervalSince(last) < 10 { return }
+        lastVibrateByRider[rider] = now
+        // Háptico de UIKit (app activa) + respaldo por vibración del sistema
+        // (segundo plano / pantalla bloqueada).
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+    }
 
     /// Nombres de riders ya conectados (para notificar solo los nuevos).
     private var knownPeerNames = Set<String>()
@@ -765,6 +785,8 @@ final class NetworkBridgeController: ObservableObject {
     /// Aviso cuando un rider se conecta: por VOZ (se oye en el audífono/intercom,
     /// ideal para moto) y notificación visual de respaldo.
     private func notifyRiderConnected(_ rider: String) {
+        // 0) Vibración (main thread).
+        if Thread.isMainThread { vibrateForRider(rider) } else { DispatchQueue.main.async { self.vibrateForRider(rider) } }
         // 1) Aviso por voz.
         let utterance = AVSpeechUtterance(string: "\(rider) se conectó")
         utterance.voice = AVSpeechSynthesisVoice(language: "es-MX") ?? AVSpeechSynthesisVoice(language: "es-ES")

@@ -564,7 +564,29 @@ class BridgeController(context: Context) {
         }
     }
 
+    private val lastVibrate = mutableMapOf<String, Long>()
+
+    /** Vibración corta al conectar un rider; una vez por rider (ignora reconexiones < 10 s). */
+    private fun vibrateForRider(rider: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val last = lastVibrate[rider]
+        if (last != null && now - last < 10_000) return
+        lastVibrate[rider] = now
+        try {
+            val effect = android.os.VibrationEffect.createOneShot(200, android.os.VibrationEffect.DEFAULT_AMPLITUDE)
+            if (Build.VERSION.SDK_INT >= 31) {
+                val vm = appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager
+                vm?.defaultVibrator?.vibrate(effect)
+            } else {
+                @Suppress("DEPRECATION")
+                val v = appContext.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+                v?.vibrate(effect)
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun notifyRiderConnected(rider: String) {
+        vibrateForRider(rider)
         // 1) Aviso por voz (se oye en el audífono/intercom, ideal para moto).
         try {
             if (ttsReady) {

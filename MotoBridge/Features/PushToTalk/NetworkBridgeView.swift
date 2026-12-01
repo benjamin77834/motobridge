@@ -1046,6 +1046,11 @@ struct NetworkBridgeView: View {
                     .font(.subheadline)
             }
             .tint(.green)
+            Toggle(isOn: $controller.vibrateOnConnect) {
+                Text("Vibrar al conectar")
+                    .font(.subheadline)
+            }
+            .tint(.green)
 
             // Push-to-talk con gesto.
             // Botón CIRCULAR VERDE grande de hablar. Mantener para transmitir.
