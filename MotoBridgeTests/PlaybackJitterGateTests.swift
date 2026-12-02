@@ -1,0 +1,131 @@
+import XCTest
+#if os(iOS)
+@testable import MotoBridge
+#endif
+
+/// Simula el emisor real (5 tramas de 20 ms en ráfaga cada 100 ms) con jitter de red y un reproductor
+/// virtual que consume 20 ms por trama, para medir huecos y descartes del jitter buffer.
+final class PlaybackJitterGateTests: XCTestCase {
+
+    struct Result { var gaps = 0; var silentMs = 0; var dropped = 0; var played = 0; var order: [Int] = [] }
+
+    /// Generador determinista.
+    struct LCG { var s: UInt64
+        mutating func next(_ n: Int) -> Int { s = s &* 6364136223846793005 &+ 1442695040888963407; return Int((s >> 33) % UInt64(n + 1)) } }
+
+    /// `useGate=false` reproduce el comportamiento anterior: cada trama se programa al llegar, sin colchón.
+    func simulate(bursts: Int = 60, jitterMs: Int, lossPercent: Int = 0, useGate: Bool = true, seed: UInt64 = 7) -> Result {
+        var rng = LCG(s: seed)
+        var arrivals: [(t: Int, id: Int)] = []
+        var prev = 0, id = 0
+        for b in 0..<bursts {
+            let t = max(prev, b * 100 + rng.next(jitterMs)); prev = t
+            for _ in 0..<5 { if rng.next(99) >= lossPercent { arrivals.append((t, id)) }; id += 1 }
+        }
+        let gate = PlaybackJitterGate<Int>()
+        var player: [Int] = []; var remaining = 20; var startAt = 0
+        var started = false, idle = false
+        var res = Result()
+        var ai = 0
+        func apply(_ rel: PlaybackJitterGate<Int>.Release, _ t: Int) {
+            if let d = rel.startDelayMs, player.isEmpty { startAt = t + d }
+            if !useGate, player.isEmpty { startAt = t }
+            if !rel.items.isEmpty && player.isEmpty { remaining = 20 }
+            player.append(contentsOf: rel.items)
+            res.dropped += rel.droppedFrames
+        }
+        let total = arrivals.count
+        var t = 0
+        while t < bursts * 100 + 2000 && res.played < total - res.dropped {
+            while ai < arrivals.count && arrivals[ai].t == t {
+                if useGate { apply(gate.push(arrivals[ai].id, nowMs: t), t) }
+                else { player.append(arrivals[ai].id); if player.count == 1 { startAt = t; remaining = 20 } }
+                ai += 1
+            }
+            if !player.isEmpty && t >= startAt {
+                started = true
+                if idle { res.gaps += 1; idle = false }
+                remaining -= 1
+                if remaining == 0 {
+                    res.order.append(player.removeFirst()); res.played += 1
+                    remaining = 20
+                    if useGate { apply(gate.played(nowMs: t), t) }
+                }
+            } else if started && res.played < total - res.dropped {
+                res.silentMs += 1; idle = true
+            }
+            t += 1
+        }
+        if useGate { res.dropped = gate.stats.droppedFrames }
+        return res
+    }
+
+    func testNoJitterHasNoGapsOrDrops() {
+        let r = simulate(jitterMs: 0)
+        XCTAssertEqual(r.gaps, 0); XCTAssertEqual(r.dropped, 0); XCTAssertEqual(r.silentMs, 0)
+    }
+
+    func testJitterUpToCushionHasNoGapsOrDrops() {
+        for seed in 1...5 as ClosedRange<UInt64> {
+            let r = simulate(jitterMs: 60, seed: seed)
+            XCTAssertEqual(r.gaps, 0, "seed \(seed)"); XCTAssertEqual(r.dropped, 0); XCTAssertEqual(r.silentMs, 0)
+        }
+    }
+
+    func testJitter150BeatsImmediateScheduling() {
+        var gateGaps = 0, naiveGaps = 0, gateSilent = 0, naiveSilent = 0, drops = 0
+        for seed in 1...5 as ClosedRange<UInt64> {
+            let g = simulate(jitterMs: 150, seed: seed), n = simulate(jitterMs: 150, useGate: false, seed: seed)
+            gateGaps += g.gaps; naiveGaps += n.gaps; gateSilent += g.silentMs; naiveSilent += n.silentMs; drops += g.dropped
+        }
+        print("JITTER0-150 (5 semillas x 6 s): con gate huecos=\(gateGaps) silencio=\(gateSilent) ms descartes=\(drops) | sin gate huecos=\(naiveGaps) silencio=\(naiveSilent) ms")
+        XCTAssertLessThan(gateGaps, naiveGaps)
+        XCTAssertEqual(drops, 0)
+    }
+
+    func testReportsBaselineGapsForModerateJitter() {
+        var naive = 0, gate = 0
+        for seed in 1...5 as ClosedRange<UInt64> {
+            naive += simulate(jitterMs: 60, useGate: false, seed: seed).gaps
+            gate += simulate(jitterMs: 60, seed: seed).gaps
+        }
+        print("JITTER0-60 (5 semillas x 6 s): con gate huecos=\(gate) | sin gate huecos=\(naive)")
+        XCTAssertEqual(gate, 0)
+        XCTAssertGreaterThan(naive, 0)
+    }
+
+    func testPacketLossDoesNotCrashOrDrop() {
+        let r = simulate(jitterMs: 60, lossPercent: 10)
+        XCTAssertEqual(r.dropped, 0)
+        XCTAssertEqual(r.order, r.order.sorted())   // el orden se conserva
+    }
+
+    func testOverflowDropsOldestKeepsNewest() {
+        let gate = PlaybackJitterGate<Int>()
+        var scheduled: [Int] = []
+        for i in 0..<40 { scheduled += gate.push(i, nowMs: 0).items }   // 40 tramas (800 ms) de golpe
+        XCTAssertGreaterThan(gate.stats.droppedFrames, 0)
+        XCTAssertLessThanOrEqual(gate.stats.depthMs, PlaybackJitterGate<Int>.maxDepthMs)
+        var rest: [Int] = scheduled
+        var more: [Int] = []
+        for _ in 0..<40 { more += gate.played(nowMs: 100).items }
+        rest += more
+        XCTAssertEqual(rest.last, 39)               // lo nuevo se conserva
+        XCTAssertFalse(rest.contains(10))           // lo viejo se descartó
+        XCTAssertEqual(rest, rest.sorted())
+    }
+
+    func testRealGapRaisesCushionAndRestartsWithDelay() {
+        let gate = PlaybackJitterGate<Int>()
+        let first = gate.push(0, nowMs: 0)
+        XCTAssertEqual(first.startDelayMs, 80)
+        _ = gate.played(nowMs: 100)                        // se vació
+        let second = gate.push(1, nowMs: 150)              // sigue la misma frase
+        XCTAssertEqual(second.startDelayMs, 100)
+        XCTAssertEqual(gate.stats.gaps, 1)
+        _ = gate.played(nowMs: 300)
+        let newPhrase = gate.push(2, nowMs: 5000)          // frase nueva: no cuenta como hueco
+        XCTAssertEqual(gate.stats.gaps, 1)
+        XCTAssertEqual(newPhrase.startDelayMs, 100)
+    }
+}

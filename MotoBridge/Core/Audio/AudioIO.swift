@@ -158,11 +158,11 @@ final class AudioIO {
     func stop() {
         guard isRunning else { return }
         engine.inputNode.removeTap(onBus: 0)
+        resetPendingBuffers()   // antes de parar el player: sus avisos de buffers pendientes ya no cuentan
         playerNode.stop()
         engine.stop()
         captureConverter = nil
         captureRemainder = Data()
-        resetPendingBuffers()
         isRunning = false
         log.info(.audioSession, "AudioIO detenido")
     }
@@ -263,28 +263,58 @@ final class AudioIO {
     var codec: AudioCodec = PCMCodec()
     private let opusDecoder = OpusCodec()  // para decodificar paquetes Opus entrantes
 
-    /// Jitter buffer con tope: cuántos buffers hay encolados en el playerNode
-    /// pendientes de reproducir. Sin esto, si el emisor (p. ej. Android) manda a
-    /// un ritmo de reloj ligeramente distinto, la cola crece y la latencia
-    /// aumenta sin parar. Acotamos a ~120 ms (6 bloques de 20 ms) y descartamos
-    /// el audio nuevo si ya hay demasiado pendiente (preferimos voz reciente a
-    /// bajo retardo).
-    private var pendingPlaybackBuffers = 0
-    /// Generación del contador: al reiniciar se incrementa, y los callbacks de
-    /// buffers de una generación anterior ya no decrementan.
-    private var pendingGeneration = 0
+    /// Jitter buffer de reproducción (ver PlaybackJitterGate): colchón de 60–120 ms que sube con cada
+    /// hueco, arranque diferido tras un hueco y descarte de lo MÁS VIEJO si se acumula > 400 ms.
+    private let jitterGate = PlaybackJitterGate<AVAudioPCMBuffer>()
     private let pendingLock = NSLock()
-    /// Se llama (en cualquier hilo) por cada paquete entrante descartado porque
-    /// el engine está parado o el jitter buffer está lleno.
+    /// Generación: al reiniciar se incrementa y los avisos de buffers viejos se ignoran.
+    private var pendingGeneration = 0
+    /// Se llama (en cualquier hilo) por cada paquete entrante descartado (engine parado o cola > 400 ms).
     var onPacketDropped: (() -> Void)?
+    /// Huecos de reproducción, tramas descartadas y colchón actual (diagnóstico).
+    var playbackStats: PlaybackJitterGate<AVAudioPCMBuffer>.Stats {
+        pendingLock.lock(); defer { pendingLock.unlock() }
+        return jitterGate.stats
+    }
+    private var lastLoggedGaps = 0
 
     private func resetPendingBuffers() {
         pendingLock.lock()
-        pendingPlaybackBuffers = 0
+        jitterGate.reset()
         pendingGeneration += 1
         pendingLock.unlock()
     }
-    private let maxPendingPlaybackBuffers = 15   // tramas de 20 ms (~300 ms); antes 6 de hasta 100 ms
+    private static func nowMs() -> Int { Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
+
+    /// Programa en el playerNode lo que el gate liberó. El primer buffer de un arranque se programa a
+    /// `startDelayMs` en el futuro; los siguientes van pegados (sin huecos entre tramas).
+    private func schedule(_ rel: PlaybackJitterGate<AVAudioPCMBuffer>.Release, generation: Int) {
+        for _ in 0..<rel.droppedFrames { onPacketDropped?() }
+        for (i, buf) in rel.items.enumerated() {
+            var when: AVAudioTime?
+            if i == 0, let d = rel.startDelayMs {
+                Self.fadeIn(buf)   // arranque suave tras un hueco: sin clic
+                when = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: Double(d) / 1000))
+            }
+            playerNode.scheduleBuffer(buf, at: when, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                self?.bufferPlayed(generation: generation)
+            }
+        }
+    }
+
+    private func bufferPlayed(generation: Int) {
+        pendingLock.lock()
+        guard pendingGeneration == generation else { pendingLock.unlock(); return }
+        // Programar dentro del candado: el orden de las tramas en el playerNode debe ser el del gate.
+        schedule(jitterGate.played(nowMs: Self.nowMs()), generation: generation)
+        pendingLock.unlock()
+    }
+
+    private static func fadeIn(_ buffer: AVAudioPCMBuffer) {
+        guard let ch = buffer.floatChannelData else { return }
+        let n = min(64, Int(buffer.frameLength))   // 4 ms a 16 kHz
+        for i in 0..<n { ch[0][i] *= Float(i + 1) / Float(n) }
+    }
 
     /// Aplica ganancia digital a un buffer Int16 con recorte suave (clamp) para
     /// evitar saturación que distorsione la voz.
@@ -317,12 +347,6 @@ final class AudioIO {
     func playReceivedAudio(_ packet: Data) {
         guard packet.count > 1 else { return }
         guard isRunning else { onPacketDropped?(); return }
-        // Tope de jitter buffer: si ya hay demasiado audio esperando, descartar
-        // este paquete para que la latencia no crezca (desfase de reloj emisor).
-        pendingLock.lock()
-        let isFull = pendingPlaybackBuffers >= maxPendingPlaybackBuffers
-        pendingLock.unlock()
-        if isFull { onPacketDropped?(); return }
         // Leer cabecera de códec y decodificar el payload.
         let codecByte = packet[packet.startIndex]
         let payload = packet.subdata(in: (packet.startIndex + 1)..<packet.endIndex)
@@ -360,17 +384,16 @@ final class AudioIO {
         guard status != .error, outBuffer.frameLength > 0 else { return }
         applyFloatGain(to: outBuffer, gain: outputGain)
         pendingLock.lock()
-        pendingPlaybackBuffers += 1
         let generation = pendingGeneration
+        schedule(jitterGate.push(outBuffer, nowMs: Self.nowMs()), generation: generation)
+        let gaps = jitterGate.stats.gaps
+        let target = jitterGate.stats.targetMs
+        let dropped = jitterGate.stats.droppedFrames
+        let logGap = gaps != lastLoggedGaps
+        lastLoggedGaps = gaps
         pendingLock.unlock()
-        playerNode.scheduleBuffer(outBuffer) { [weak self] in
-            // El buffer terminó de reproducirse: liberar un espacio del jitter buffer.
-            guard let self else { return }
-            self.pendingLock.lock()
-            if self.pendingGeneration == generation, self.pendingPlaybackBuffers > 0 {
-                self.pendingPlaybackBuffers -= 1
-            }
-            self.pendingLock.unlock()
+        if logGap {
+            log.warning(.audioSession, "Hueco de reproducción #\(gaps): colchón sube a \(target) ms, descartadas=\(dropped)")
         }
     }
 

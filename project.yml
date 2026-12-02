@@ -83,6 +83,7 @@ targets:
       - path: MotoBridge/Core/Diagnostics/Logger.swift
       - path: MotoBridge/Core/Audio/AudioCodec.swift
       - path: MotoBridge/Core/Audio/VoiceEnhancer.swift
+      - path: MotoBridge/Core/Audio/PlaybackJitterGate.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.motobridge.relay.monkeyfon
@@ -103,6 +104,8 @@ targets:
       - path: MonoBridgeRelayTests
       - path: MotoBridgeTests/InternetRelayTests.swift
       - path: MonoBridgeRelay/CaptureFraming.swift
+      - path: MotoBridgeTests/PlaybackJitterGateTests.swift
+      - path: MotoBridge/Core/Audio/PlaybackJitterGate.swift
       - path: MotoBridge/Core/Network/MeshRelay.swift
       - path: MotoBridge/Core/Network/VoiceChannel.swift
       - path: MotoBridge/Core/Network/PeerCapabilities.swift

@@ -29,9 +29,12 @@ final class RelayAudio {
     /// Si es false, se captura pero NO se emite (micrófono "en silencio").
     var isTransmitting = false
 
-    /// Jitter buffer acotado para que la latencia no crezca.
-    private var pendingPlaybackBuffers = 0
-    private let maxPendingPlaybackBuffers = 15   // tramas de 20 ms (~300 ms); antes 6 de hasta 100 ms
+    /// Jitter buffer de reproducción (mismo PlaybackJitterGate que iOS): colchón de 60–120 ms,
+    /// arranque diferido tras un hueco y descarte de lo más viejo si se acumula > 400 ms.
+    private let jitterGate = PlaybackJitterGate<AVAudioPCMBuffer>()
+    private let gateLock = NSLock()
+    private var gateGeneration = 0
+    private static func nowMs() -> Int { Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
 
     private let codec: AudioCodec = PCMCodec()
     /// Realce de voz (filtro paso-banda + noise gate), igual que iOS. Limpia el
@@ -86,11 +89,11 @@ final class RelayAudio {
     func stop() {
         guard isRunning else { return }
         engine.inputNode.removeTap(onBus: 0)
+        gateLock.lock(); jitterGate.reset(); gateGeneration += 1; gateLock.unlock()
         playerNode.stop()
         engine.stop()
         captureConverter = nil
         captureRemainder = Data()
-        pendingPlaybackBuffers = 0
         isRunning = false
     }
 
@@ -150,9 +153,8 @@ final class RelayAudio {
         playCount += 1
         let codecByte = packet[packet.startIndex]
         if playCount % 50 == 1 {
-            alog.info("play #\(self.playCount) bytes=\(packet.count) codec=\(codecByte) pending=\(self.pendingPlaybackBuffers)")
+            alog.info("play #\(self.playCount) bytes=\(packet.count) codec=\(codecByte) depth=\(self.jitterGate.stats.depthMs)ms gaps=\(self.jitterGate.stats.gaps) descartadas=\(self.jitterGate.stats.droppedFrames)")
         }
-        if pendingPlaybackBuffers >= maxPendingPlaybackBuffers { return }
         guard codecByte == AudioCodecId.pcm.rawValue else {
             if playCount % 50 == 1 { alog.error("play: codec no PCM (\(codecByte)), ignorado") }
             return
@@ -170,9 +172,30 @@ final class RelayAudio {
             consumed = true; s.pointee = .haveData; return inBuffer
         }
         guard status != .error, out.frameLength > 0 else { return }
-        pendingPlaybackBuffers += 1
-        playerNode.scheduleBuffer(out) { [weak self] in
-            DispatchQueue.main.async { self?.pendingPlaybackBuffers -= 1 }
+        gateLock.lock()
+        schedule(jitterGate.push(out, nowMs: Self.nowMs()), generation: gateGeneration)
+        gateLock.unlock()
+    }
+
+    /// Programa lo que liberó el gate (llamar con gateLock tomado para conservar el orden).
+    private func schedule(_ rel: PlaybackJitterGate<AVAudioPCMBuffer>.Release, generation: Int) {
+        for (i, buf) in rel.items.enumerated() {
+            var when: AVAudioTime?
+            if i == 0, let d = rel.startDelayMs {
+                if let ch = buf.floatChannelData {   // arranque suave tras un hueco: sin clic
+                    let n = min(64, Int(buf.frameLength))
+                    for k in 0..<n { ch[0][k] *= Float(k + 1) / Float(n) }
+                }
+                when = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: Double(d) / 1000))
+            }
+            playerNode.scheduleBuffer(buf, at: when, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                guard let self else { return }
+                self.gateLock.lock()
+                if self.gateGeneration == generation {
+                    self.schedule(self.jitterGate.played(nowMs: Self.nowMs()), generation: generation)
+                }
+                self.gateLock.unlock()
+            }
         }
     }
 
