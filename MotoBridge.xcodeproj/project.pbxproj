@@ -14,6 +14,7 @@
 		086D1BD8589253825E26AD82 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2E5ECA0C2029551082D9CA06 /* Assets.xcassets */; };
 		17CCAA91008E77F3494A1CA1 /* MeshRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 236CBD4CDDBC2A7F5CD55EDB /* MeshRelay.swift */; };
 		1DD866AE8A73C6A96067C765 /* MultipeerLinkLogicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC74175DFDB54CE5A4AB3776 /* MultipeerLinkLogicTests.swift */; };
+		1F7022D080E30A9D719517EC /* InternetPathSelector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 450AD0A1047535489067AE01 /* InternetPathSelector.swift */; };
 		2424C2276DA6B90EB9A0EF51 /* RiderNameTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56DB256D786142137EEECF2A /* RiderNameTests.swift */; };
 		28903BF099EABBC9505D341E /* AppIcon.svg in Resources */ = {isa = PBXBuildFile; fileRef = D73608A31D00D54C0275CF7A /* AppIcon.svg */; };
 		2A171020DEB4ECE9077F65F7 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C42EBC7A7DBE2293B9D5EBE /* AppState.swift */; };
@@ -46,7 +47,6 @@
 		7D24130E22540C70E52D7195 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5C5059A7A9A5DD05947BACC5 /* Assets.xcassets */; };
 		7EB987D563DF96ADB3415DD6 /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55E6385A12EBE37701B09D39 /* Haptics.swift */; };
 		812A8AAB303C189CBEE8B926 /* WatchRemoteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EBDEDE97283D3270953C592 /* WatchRemoteModel.swift */; };
-		A1C0DE01000000000000AA01 /* InternetPathSelector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE02000000000000AA02 /* InternetPathSelector.swift */; };
 		89DB8051D90B9BB7AA5A6478 /* IntercomDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DFB6FCF0D1AE67FB56C4653 /* IntercomDevice.swift */; };
 		8D22C5026EA644FB635B06B8 /* VoiceChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C3726FFE5A6F2DDD1CA3F1F /* VoiceChannel.swift */; };
 		8F4CDC6BBD58A5A18E4BA334 /* UniversalTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B9011F11E0CA9A2AF51AD37 /* UniversalTransport.swift */; };
@@ -118,6 +118,7 @@
 		3D87CB699F2B1EF3A72E7B0C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		3DFB6FCF0D1AE67FB56C4653 /* IntercomDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntercomDevice.swift; sourceTree = "<group>"; };
 		3F6971EDFC79885C8C655679 /* RiderIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RiderIdentity.swift; sourceTree = "<group>"; };
+		450AD0A1047535489067AE01 /* InternetPathSelector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InternetPathSelector.swift; sourceTree = "<group>"; };
 		47FAFD435FA35518B85EB99B /* AudioTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioTransport.swift; sourceTree = "<group>"; };
 		500A3DA22CFF9C2552638BF7 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		55BF19FCFE50A747E7C04C5B /* AudioSessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSessionManager.swift; sourceTree = "<group>"; };
@@ -158,7 +159,6 @@
 		EA818FD4C3ED59E4327853E0 /* PeerCapabilities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerCapabilities.swift; sourceTree = "<group>"; };
 		EE2D89AD4B5E0D89AFF83AC2 /* MultipeerLinkLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultipeerLinkLogic.swift; sourceTree = "<group>"; };
 		F0F5EBBFF689FECB6D882917 /* InternetRelayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InternetRelayTests.swift; sourceTree = "<group>"; };
-		A1C0DE02000000000000AA02 /* InternetPathSelector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InternetPathSelector.swift; sourceTree = "<group>"; };
 		FC10E228F756A59AB17CCE5A /* RadarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RadarView.swift; sourceTree = "<group>"; };
 		FFD17445A42748BADDC08595 /* AudioDiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDiagnosticsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -319,10 +319,10 @@
 				47FAFD435FA35518B85EB99B /* AudioTransport.swift */,
 				80AB55036F3E549ABA10A4D7 /* HotspotGuideContent.swift */,
 				C9A9CB74D5ABFDA3D35C7342 /* InternetEndpoint.swift */,
+				450AD0A1047535489067AE01 /* InternetPathSelector.swift */,
 				834F8FF3090ABA06490BF1D6 /* InternetRelayPacket.swift */,
 				0EFD9953555DF0787DA48DE9 /* InternetTransport.swift */,
 				1F58EC3B8B3DA3607714FBB1 /* LocalNetworkTransport.swift */,
-				A1C0DE02000000000000AA02 /* InternetPathSelector.swift */,
 				236CBD4CDDBC2A7F5CD55EDB /* MeshRelay.swift */,
 				EE2D89AD4B5E0D89AFF83AC2 /* MultipeerLinkLogic.swift */,
 				168F2607A0C6C75F9A54514A /* PeerBridgeSession.swift */,
@@ -647,10 +647,10 @@
 				89DB8051D90B9BB7AA5A6478 /* IntercomDevice.swift in Sources */,
 				FCD46F9BE95DF232B985586B /* IntercomDevices.swift in Sources */,
 				D479D43B3C58A1043EEAB1CB /* InternetEndpoint.swift in Sources */,
+				1F7022D080E30A9D719517EC /* InternetPathSelector.swift in Sources */,
 				BF7CD935E61DD05E4EBF4A64 /* InternetRelayPacket.swift in Sources */,
 				9631EE230153F0904D8D39F4 /* InternetTransport.swift in Sources */,
 				551D13D3C201F1815B6D078F /* LocalNetworkTransport.swift in Sources */,
-				A1C0DE01000000000000AA01 /* InternetPathSelector.swift in Sources */,
 				D03330360E1BB3E99C824D32 /* Logger.swift in Sources */,
 				BB3AB2390E656EF8DC3239DE /* MeshRelay.swift in Sources */,
 				F10C05F658292D4F36E50017 /* MotoBridgeApp.swift in Sources */,
@@ -760,7 +760,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 21;
+				CURRENT_PROJECT_VERSION = 22;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 48V68SFH7Q;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -952,7 +952,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 21;
+				CURRENT_PROJECT_VERSION = 22;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 48V68SFH7Q;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
