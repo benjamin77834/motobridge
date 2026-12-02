@@ -871,7 +871,7 @@ final class RelaySession: NSObject, ObservableObject {
             let peers = session.connectedPeers
             if let relay = inc.relay, !peers.isEmpty, isControl(inc.payload) {
                 try? session.send(relay, toPeers: peers, with: .reliable)
-                DispatchQueue.main.async { self.relayedPackets += 1 }
+                self.noteRelayed()
             }
         }
     }
@@ -888,30 +888,80 @@ final class RelaySession: NSObject, ObservableObject {
 
     // MARK: - Radar
 
-    private func noteRiderSeen(_ name: String, hops: Int,
+    func noteRiderSeen(_ name: String, hops: Int,
                                altitudeMeters: Double? = nil, batteryPercent: Int? = nil) {
         guard name != localName else { return }
         if let a = altitudeMeters, referenceAltitude == nil { referenceAltitude = a }
         // Proximidad 0..1 a partir de los saltos: 0 saltos = 1.0 (pegado),
         // y baja al aumentar saltos. Es la muestra que alimenta el rastro.
         let proximity = max(0.0, 1.0 - Double(hops) / 6.0)
-        DispatchQueue.main.async {
-            if let i = self.riders.firstIndex(where: { $0.name == name }) {
-                self.riders[i].hops = hops
-                self.riders[i].lastSeen = Date()
-                if let a = altitudeMeters { self.riders[i].altitudeMeters = a }
-                if let b = batteryPercent { self.riders[i].batteryPercent = b }
-                self.riders[i].trail.append(proximity)
-                if self.riders[i].trail.count > 40 { self.riders[i].trail.removeFirst() }
-            } else {
-                var node = RiderNode(name: name, hops: hops, lastSeen: Date(),
-                                     altitudeMeters: altitudeMeters, batteryPercent: batteryPercent)
-                node.trail = [proximity]
-                self.riders.append(node)
-            }
+        let sighting = Sighting(name: name, hops: hops, seen: Date(), proximity: proximity,
+                                altitudeMeters: altitudeMeters, batteryPercent: batteryPercent)
+        uiLock.lock(); pendingSightings.append(sighting); uiLock.unlock()
+        scheduleUIFlush()
+    }
+    // MARK: - Agrupación de actualizaciones de UI
+    // Presencia, paquetes relevados y eventos llegan por rider y por camino
+    // (hasta decenas por segundo). Antes cada uno mutaba un @Published en main
+    // e invalidaba toda la vista. Ahora se acumulan y se publican en un solo
+    // lote como máximo cada `uiFlushInterval` segundos.
+    private struct Sighting {
+        let name: String; let hops: Int; let seen: Date; let proximity: Double
+        let altitudeMeters: Double?; let batteryPercent: Int?
+    }
+    private static let uiFlushInterval: TimeInterval = 0.5
+    private let uiLock = NSLock()
+    private var pendingSightings: [Sighting] = []
+    private var pendingRelayed = 0
+    private var pendingEvents: [String] = []
+    private var uiFlushScheduled = false
+    /// Número de lotes publicados (para medir en pruebas).
+    private(set) var uiFlushCount = 0
+    private func noteRelayed() {
+        uiLock.lock(); pendingRelayed += 1; uiLock.unlock()
+        scheduleUIFlush()
+    }
+    private func scheduleUIFlush() {
+        uiLock.lock()
+        if uiFlushScheduled { uiLock.unlock(); return }
+        uiFlushScheduled = true
+        uiLock.unlock()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.uiFlushInterval) { [weak self] in
+            self?.flushUI()
         }
     }
-
+    func flushUI() {
+        uiLock.lock()
+        let sightings = pendingSightings; pendingSightings = []
+        let relayed = pendingRelayed; pendingRelayed = 0
+        let newEvents = pendingEvents; pendingEvents = []
+        uiFlushScheduled = false
+        uiLock.unlock()
+        if !sightings.isEmpty {
+            var list = riders
+            for s in sightings {
+                if let i = list.firstIndex(where: { $0.name == s.name }) {
+                    list[i].hops = s.hops
+                    list[i].lastSeen = s.seen
+                    if let a = s.altitudeMeters { list[i].altitudeMeters = a }
+                    if let b = s.batteryPercent { list[i].batteryPercent = b }
+                    list[i].trail.append(s.proximity)
+                    if list[i].trail.count > 40 { list[i].trail.removeFirst() }
+                } else {
+                    var node = RiderNode(name: s.name, hops: s.hops, lastSeen: s.seen,
+                                         altitudeMeters: s.altitudeMeters, batteryPercent: s.batteryPercent)
+                    node.trail = [s.proximity]
+                    list.append(node)
+                }
+            }
+            riders = list
+        }
+        if relayed > 0 { relayedPackets += relayed }
+        if !newEvents.isEmpty {
+            events = Array((newEvents.reversed() + events).prefix(30))
+        }
+        if !sightings.isEmpty || relayed > 0 || !newEvents.isEmpty { uiFlushCount += 1 }
+    }
     /// Diferencia de altura (m) de un nodo respecto a la referencia del relay.
     /// Positivo = ARRIBA; negativo = ABAJO. nil si falta dato. ~3 m por piso.
     func floors(for node: RiderNode) -> Int? {
@@ -923,13 +973,13 @@ final class RelaySession: NSObject, ObservableObject {
         return a - ref
     }
 
+    private static let eventTimeFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f
+    }()
     private func addEvent(_ text: String) {
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
-        let line = "\(f.string(from: Date())) · \(text)"
-        DispatchQueue.main.async {
-            self.events.insert(line, at: 0)
-            if self.events.count > 30 { self.events.removeLast() }
-        }
+        let line = "\(Self.eventTimeFormatter.string(from: Date())) · \(text)"
+        uiLock.lock(); pendingEvents.append(line); uiLock.unlock()
+        scheduleUIFlush()
     }
 }
 
@@ -1001,7 +1051,7 @@ extension RelaySession: MCSessionDelegate {
             let others = session.connectedPeers.filter { $0 != peerID }
             if let relay = incoming.relay, others.count >= 1, session.connectedPeers.count >= 2 {
                 try? session.send(relay, toPeers: others, with: .unreliable)
-                DispatchQueue.main.async { self.relayedPackets += 1 }
+                self.noteRelayed()
             }
         }
     }
@@ -1029,13 +1079,13 @@ extension RelaySession: MCSessionDelegate {
                 stateLock.lock(); let hasUniversal = !universalKeys.isEmpty; stateLock.unlock()
                 if hasUniversal {
                     universal.send(data)
-                    DispatchQueue.main.async { self.relayedPackets += 1 }
+                    self.noteRelayed()
                 }
             } else {
                 let peers = session.connectedPeers
                 if !peers.isEmpty {
                     try? session.send(data, toPeers: peers, with: .reliable)
-                    DispatchQueue.main.async { self.relayedPackets += 1 }
+                    self.noteRelayed()
                 }
             }
         }

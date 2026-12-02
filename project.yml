@@ -112,6 +112,10 @@ targets:
       - path: MotoBridgeTests/InternetRelayTests.swift
       - path: MonoBridgeRelay/CaptureFraming.swift
       - path: MonoBridgeRelay/RelayAudio.swift
+      - path: MonoBridgeRelay/RelaySession.swift
+      - path: MonoBridgeRelay/UniversalTransport.swift
+      - path: MotoBridge/Core/Network/MultipeerLinkLogic.swift
+      - path: MotoBridge/Core/Network/HotspotGuideContent.swift
       - path: MotoBridgeTests/PlaybackJitterGateTests.swift
       - path: MotoBridge/Core/Audio/PlaybackJitterGate.swift
       - path: MotoBridge/Core/Network/MeshRelay.swift

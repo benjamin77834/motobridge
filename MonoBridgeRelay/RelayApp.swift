@@ -469,7 +469,7 @@ struct RelayView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("ACTIVIDAD").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
+                LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(relay.events.enumerated()), id: \.offset) { _, e in
                         Text(e).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
                     }
