@@ -169,3 +169,15 @@ final class PlaybackJitterGateTests: XCTestCase {
         XCTAssertEqual(newPhrase.startDelayMs, 120)
     }
 }
+
+#if os(iOS)
+final class AudioIOInputFormatTests: XCTestCase {
+    /// Regresión crash build 24 (causa sin confirmar): installTap con formato de entrada inválido lanza NSException.
+    func testInputFormatValidation() {
+        XCTAssertFalse(AudioIO.isUsableInputFormat(sampleRate: 0, channels: 0))
+        XCTAssertFalse(AudioIO.isUsableInputFormat(sampleRate: 48_000, channels: 0))
+        XCTAssertFalse(AudioIO.isUsableInputFormat(sampleRate: 0, channels: 1))
+        XCTAssertTrue(AudioIO.isUsableInputFormat(sampleRate: 16_000, channels: 1))
+    }
+}
+#endif

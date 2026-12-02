@@ -13,7 +13,15 @@ import AVFoundation
 /// (iOS no lo permite, ver FEASIBILITY_REPORT). Usa el micrófono/salida que
 /// AVAudioSession tenga como ruta activa (mic del teléfono, AirPods, o el
 /// intercom si es la ruta HFP activa).
+enum AudioIOError: Error {
+    case invalidInputFormat
+}
+
 final class AudioIO {
+    /// El formato de entrada sirve para instalar el tap solo con sample rate y canales > 0.
+    static func isUsableInputFormat(sampleRate: Double, channels: AVAudioChannelCount) -> Bool {
+        sampleRate > 0 && channels > 0
+    }
 
     /// Formato de red: PCM entero de 16 bits, mono, 16 kHz.
     /// 16 kHz da margen para el realce de voz. Si la fuente es HFP (8 kHz, como
