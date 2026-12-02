@@ -331,7 +331,7 @@ class BridgeController(context: Context) {
         save = { m -> prefs.edit().putString("legacyPeerSightings", m.entries.joinToString(";") { "${it.key.replace(";", "").replace("|", "")}|${it.value}" }).apply() }
     )
     private var presenceOversizeCount = 0
-    private fun sendPresence() {
+    private fun sendPresence(toInternet: Boolean = true) {
         if (!isRunning || localName.isBlank()) return
         var text = localName
         if (rescueMode) {
@@ -342,7 +342,7 @@ class BridgeController(context: Context) {
         val payload = text.toByteArray(Charsets.UTF_8)
         val channeled = com.motobridge.android.net.VoiceChannel.wrap(payload, com.motobridge.android.net.VoiceChannel.PRESENCE, 0)
         val toSend = if (meshEnabled) mesh.wrapOutgoing(channeled) else channeled
-        sendOut(toSend, alwaysSend = true)   // la presencia siempre sale por internet (mínima)
+        sendOut(toSend, alwaysSend = true, toInternet = toInternet)   // la presencia siempre sale por internet (mínima)
     }
 
     // MARK: Modo Rescate (localizar persona atrapada sin GPS)
@@ -391,17 +391,20 @@ class BridgeController(context: Context) {
         stopPresenceTimer()
         val h = android.os.Handler(android.os.Looper.getMainLooper())
         presenceHandler = h
+        var tick = 0
+        // Presencia local cada 1 s (la cercanía se pierde a 1.5 s); a internet cada 2 s como antes.
         val r = object : Runnable {
             override fun run() {
                 if (!isRunning) return
-                sendPresence()
+                tick++
+                sendPresence(toInternet = tick % 2 == 0)
                 refreshInternetPathsAndUsage()
                 riderSignals = riderSignals.toList() // refresca para recalcular LED
-                h.postDelayed(this, 2000)
+                h.postDelayed(this, 1000)
             }
         }
         presenceRunnable = r
-        h.postDelayed(r, 2000)
+        h.postDelayed(r, 1000)
     }
     private fun stopPresenceTimer() {
         presenceRunnable?.let { presenceHandler?.removeCallbacks(it) }
@@ -442,6 +445,8 @@ class BridgeController(context: Context) {
             if (meshEnabled) {
                 val inc = mesh.processIncoming(packet)
                 if (inc != null) {
+                    // El audio recibido por el camino local también refresca la cercanía de su origen.
+                    if (inc.origin != mesh.localOriginId) pathSelector.noteLocal(inc.origin)
                     if (inc.isNew) playChanneled(peerId, inc.payload, inc.hops)
                     if (peerName != null && peerName!!.contains(",")) {
                         inc.relay?.let { transport.sendAudio(it, it.size) }
@@ -490,8 +495,9 @@ class BridgeController(context: Context) {
      * Envía a la red local y, si está activo, al relay de internet solo si algún miembro del
      * grupo no se alcanza por el camino local. La presencia (alwaysSend) siempre sale.
      */
-    private fun sendOut(toSend: ByteArray, alwaysSend: Boolean = false) {
+    private fun sendOut(toSend: ByteArray, alwaysSend: Boolean = false, toInternet: Boolean = true) {
         transport.sendAudio(toSend, toSend.size)
+        if (!toInternet) return
         val t = internetTransport ?: return
         if (alwaysSend || pathSelector.shouldSendInternet(internetRosterCount)) t.sendAudio(toSend, toSend.size)
     }

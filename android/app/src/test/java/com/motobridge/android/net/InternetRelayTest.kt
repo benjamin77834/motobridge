@@ -65,27 +65,6 @@ class InternetRelayTest {
         assertArrayEquals(b(9), m.data)
     }
 
-    @Test fun localOriginTracker() {
-        var now = 1000L
-        val t = LocalOriginTracker { now }
-        assertFalse(t.isActiveLocal(7))
-        t.noteLocalPresence(7)
-        now += 2900
-        assertTrue(t.isActiveLocal(7))
-        now += 200
-        assertFalse(t.isActiveLocal(7))
-    }
-
-    @Test fun localOriginTrackerCapAndClear() {
-        var now = 1000L
-        val t = LocalOriginTracker { now }
-        for (i in 1..40) { t.noteLocalPresence(i); now += 10 }
-        assertFalse(t.isActiveLocal(1))
-        assertTrue(t.isActiveLocal(40))
-        t.removeAll()
-        assertFalse(t.isActiveLocal(40))
-    }
-
     @Test fun endpointParse() {
         assertEquals("relay.example.com", InternetEndpoint.parse("relay.example.com:47800")?.host)
         assertEquals(47800, InternetEndpoint.parse(" 1.2.3.4:47800 ")?.port)

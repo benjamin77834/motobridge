@@ -5,7 +5,7 @@ package com.motobridge.android.net
  * Mismo contrato que InternetPathSelector.swift de iOS.
  *
  * - Miembros: orígenes de los que llegó algún paquete por el relay en ≤ MEMBER_TTL_MS.
- * - Histéresis por origen: pasa a INTERNET tras TO_INTERNET_AFTER_MS sin presencia local;
+ * - Histéresis por origen: pasa a INTERNET tras TO_INTERNET_AFTER_MS sin presencia ni audio local (ambos llaman a noteLocal);
  *   vuelve a LOCAL solo tras TO_LOCAL_AFTER_MS de presencia local continua (un hueco
  *   mayor que TO_INTERNET_AFTER_MS reinicia la cuenta).
  * - Un origen nunca visto localmente está en INTERNET.
@@ -13,7 +13,9 @@ package com.motobridge.android.net
 class InternetPathSelector(private val clock: () -> Long = System::currentTimeMillis) {
     enum class Path { LOCAL, INTERNET }
     companion object {
-        const val TO_INTERNET_AFTER_MS = 3000L
+        const val TO_INTERNET_AFTER_MS = 1500L
+        /** Ventana de la regla R del receptor (descartar audio de internet de un origen oído en local). */
+        const val RULE_R_WINDOW_MS = 3000L
         const val TO_LOCAL_AFTER_MS = 10000L
         const val MEMBER_TTL_MS = 10000L
         const val MAX_ORIGINS = 32
@@ -44,11 +46,11 @@ class InternetPathSelector(private val clock: () -> Long = System::currentTimeMi
     @Synchronized
     fun noteInternet(origin: Int) { entry(origin).lastInternet = clock() }
 
-    /** ¿Se oyó a este origen por la red local en los últimos 3 s? (regla R del receptor) */
+    /** ¿Se oyó a este origen por la red local en los últimos RULE_R_WINDOW_MS? (regla R del receptor) */
     @Synchronized
     fun isActiveLocal(origin: Int): Boolean {
         val t = entries[origin]?.lastLocal ?: return false
-        return clock() - t <= TO_INTERNET_AFTER_MS
+        return clock() - t <= RULE_R_WINDOW_MS
     }
 
     /** Camino actual con histéresis; null si el origen no se conoce. */

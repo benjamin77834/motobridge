@@ -1034,6 +1034,7 @@ final class NetworkBridgeController: ObservableObject {
     }
     @Published private(set) var riderSignals: [RiderSignal] = []
     private var presenceTimer: Timer?
+    private var presenceTick = 0
 
     // MARK: - Modo Rescate (localizar persona atrapada sin GPS)
 
@@ -1113,7 +1114,7 @@ final class NetworkBridgeController: ObservableObject {
     /// Payload: "<nombre>[\nALT=<m>\nBAT=<%>]\nPV=2\nID=<8 hex>\nCAP=<tokens>".
     /// ALT/BAT solo en Modo Rescate. La primera línea sigue siendo el nombre, así
     /// los lectores viejos ignoran PV/ID/CAP y no se rompen.
-    private func sendPresence() {
+    private func sendPresence(toInternet: Bool = true) {
         guard isRunning, !localName.isEmpty else { return }
         var text = localName
         if rescueMode {
@@ -1130,15 +1131,18 @@ final class NetworkBridgeController: ObservableObject {
         let toSend = meshEnabled ? mesh.wrapOutgoing(channeled) : channeled
         transport.sendAudio(toSend)
         gatewayTransport?.sendAudio(toSend)   // modo puente: también al lado Android
-        sendInternet(toSend, alwaysSend: true)
+        if toInternet { sendInternet(toSend, alwaysSend: true) }
     }
 
     /// Arranca el latido periódico y la limpieza del radar.
     private func startPresenceTimer() {
         presenceTimer?.invalidate()
-        let t = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+        presenceTick = 0
+        // Presencia local cada 1 s (la cercanía se pierde a 1.5 s); a internet cada 2 s como antes.
+        let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self, self.isRunning else { return }
-            self.sendPresence()
+            self.presenceTick += 1
+            self.sendPresence(toInternet: self.presenceTick % 2 == 0)
             // Refrescar la vista (para que los LED cambien a rojo al expirar).
             DispatchQueue.main.async {
                 self.refreshInternetPathsAndUsage()
@@ -1377,6 +1381,8 @@ final class NetworkBridgeController: ObservableObject {
             guard let self else { return }
             if self.meshEnabled {
                 guard let incoming = self.mesh.processIncoming(data) else { return }
+                // El audio recibido por el camino local también refresca la cercanía de su origen.
+                if incoming.origin != self.mesh.localOriginId { self.pathSelector.noteLocal(origin: incoming.origin) }
                 if incoming.isNew {
                     self.playChanneled(incoming.payload, hops: incoming.hops, neighborId: neighborId)
                 }
@@ -1446,6 +1452,7 @@ final class NetworkBridgeController: ObservableObject {
             // Reproducir localmente lo que viene del Android.
             if self.meshEnabled {
                 if let incoming = self.mesh.processIncoming(data) {
+                    if incoming.origin != self.mesh.localOriginId { self.pathSelector.noteLocal(origin: incoming.origin) }
                     if incoming.isNew { self.playChanneled(incoming.payload, hops: incoming.hops, neighborId: neighborId) }
                 }
             } else {

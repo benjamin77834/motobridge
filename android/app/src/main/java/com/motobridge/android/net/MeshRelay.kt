@@ -23,7 +23,7 @@ class MeshRelay {
     private val seen = LinkedHashSet<Long>()
     private val maxSeen = 2048
 
-    data class Incoming(val payload: ByteArray, val isNew: Boolean, val relay: ByteArray?, val hops: Int = 0)
+    data class Incoming(val payload: ByteArray, val isNew: Boolean, val relay: ByteArray?, val hops: Int = 0, val origin: Int = 0)
 
     @Synchronized
     fun wrapOutgoing(payload: ByteArray, ttl: Int = DEFAULT_TTL): ByteArray {
@@ -42,11 +42,11 @@ class MeshRelay {
         val hops = maxOf(0, DEFAULT_TTL - ttl)
 
         val key = (origin.toLong() shl 32) or (packet.toLong() and 0xFFFFFFFFL)
-        if (seen.contains(key)) return Incoming(payload, false, null, hops)
+        if (seen.contains(key)) return Incoming(payload, false, null, hops, origin)
         markSeen(origin, packet)
 
         val relay = if (ttl > 1) pack(origin, packet, ttl - 1, payload) else null
-        return Incoming(payload, true, relay, hops)
+        return Incoming(payload, true, relay, hops, origin)
     }
 
     private fun markSeen(origin: Int, packet: Int) {

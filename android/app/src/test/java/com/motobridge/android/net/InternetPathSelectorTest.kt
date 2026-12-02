@@ -9,10 +9,10 @@ class InternetPathSelectorTest {
     private val sel = InternetPathSelector { now }
     private val a = 0xA1
     private fun advance(s: Double) { now += (s * 1000).toLong() }
-    /** Presencia local cada 2 s durante `seconds`. */
+    /** Presencia local cada 1 s durante `seconds`. */
     private fun localFor(seconds: Int, origin: Int = a) {
         var t = 0
-        while (t < seconds) { sel.noteLocal(origin); sel.noteInternet(origin); advance(2.0); t += 2 }
+        while (t < seconds) { sel.noteLocal(origin); sel.noteInternet(origin); advance(1.0); t += 1 }
     }
 
     @Test fun neverSeenLocalIsInternet() {
@@ -30,10 +30,10 @@ class InternetPathSelectorTest {
         assertFalse(sel.shouldSendInternet(1))
     }
 
-    @Test fun lossGoesToInternetAfter3s() {
+    @Test fun lossGoesToInternetAfter1_5s() {
         localFor(12); sel.noteLocal(a); sel.noteInternet(a)
         assertEquals(InternetPathSelector.Path.LOCAL, sel.path(a))
-        advance(2.9); sel.noteInternet(a)
+        advance(1.4); sel.noteInternet(a)
         assertEquals(InternetPathSelector.Path.LOCAL, sel.path(a))
         advance(0.2); sel.noteInternet(a)
         assertEquals(InternetPathSelector.Path.INTERNET, sel.path(a))
@@ -42,7 +42,7 @@ class InternetPathSelectorTest {
 
     @Test fun gapRestartsCount() {
         localFor(4)
-        advance(5.0)   // hueco > 3 s
+        advance(5.0)   // hueco > 1.5 s
         sel.noteInternet(a)
         localFor(6); sel.noteLocal(a); sel.noteInternet(a)
         assertEquals(InternetPathSelector.Path.INTERNET, sel.path(a))
@@ -50,6 +50,22 @@ class InternetPathSelectorTest {
         assertEquals(InternetPathSelector.Path.LOCAL, sel.path(a))
     }
 
+    /** El audio local llama a noteLocal igual que la presencia: sin presencia, el audio basta. */
+    @Test fun localAudioAloneRefreshesProximity() {
+        localFor(12); sel.noteLocal(a); sel.noteInternet(a)
+        assertEquals(InternetPathSelector.Path.LOCAL, sel.path(a))
+        repeat(6) { advance(1.0); sel.noteLocal(a); sel.noteInternet(a) }   // solo audio local
+        assertEquals(InternetPathSelector.Path.LOCAL, sel.path(a))
+        assertFalse(sel.shouldSendInternet(1))
+        advance(1.6); sel.noteInternet(a)
+        assertEquals(InternetPathSelector.Path.INTERNET, sel.path(a))
+    }
+    @Test fun meshIncomingExposesOrigin() {
+        val x = MeshRelay(); val y = MeshRelay()
+        val pkt = x.wrapOutgoing(byteArrayOf(1, 2, 3))
+        assertEquals(x.localOriginId, y.processIncoming(pkt)?.origin)
+        assertEquals(x.localOriginId, y.processIncoming(pkt)?.origin)   // duplicado también
+    }
     @Test fun oneFarMemberOpensGate() {
         localFor(12); sel.noteLocal(a)
         val b = 0xB2

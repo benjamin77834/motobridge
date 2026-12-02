@@ -121,34 +121,3 @@ object InternetEndpoint {
         return Endpoint(host, port)
     }
 }
-
-/**
- * Regla R (docs/INTERNET_RELAY.md): recuerda qué orígenes se oyen por la red
- * local. Un origen es "activo local" si su última presencia local tiene ≤ 3 s
- * (la presencia sale cada 2 s). El audio de ese origen por internet se descarta.
- */
-class LocalOriginTracker(private val clock: () -> Long = System::currentTimeMillis) {
-    companion object {
-        const val MAX_ORIGINS = 32
-        const val ACTIVE_WINDOW_MS = 3000L
-    }
-
-    private val seen = HashMap<Int, Long>()
-
-    @Synchronized
-    fun noteLocalPresence(origin: Int) {
-        if (!seen.containsKey(origin) && seen.size >= MAX_ORIGINS) {
-            seen.minByOrNull { it.value }?.key?.let { seen.remove(it) }
-        }
-        seen[origin] = clock()
-    }
-
-    @Synchronized
-    fun isActiveLocal(origin: Int): Boolean {
-        val t = seen[origin] ?: return false
-        return clock() - t <= ACTIVE_WINDOW_MS
-    }
-
-    @Synchronized
-    fun removeAll() = seen.clear()
-}

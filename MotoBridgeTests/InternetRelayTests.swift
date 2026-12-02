@@ -44,25 +44,6 @@ final class InternetRelayTests: XCTestCase {
         XCTAssertNil(InternetRelayPacket.decode(Data([0x4D, 1, 0x7F, 0, 1])))
     }
 
-    func testLocalOriginTracker() {
-        var now = Date(timeIntervalSince1970: 1000)
-        let t = LocalOriginTracker(clock: { now })
-        XCTAssertFalse(t.isActiveLocal(origin: 7))
-        t.noteLocalPresence(origin: 7)
-        now = now.addingTimeInterval(2.9)
-        XCTAssertTrue(t.isActiveLocal(origin: 7))
-        now = now.addingTimeInterval(0.2)
-        XCTAssertFalse(t.isActiveLocal(origin: 7))
-    }
-
-    func testLocalOriginTrackerCap() {
-        var now = Date(timeIntervalSince1970: 1000)
-        let t = LocalOriginTracker(clock: { now })
-        for i in 1...40 { t.noteLocalPresence(origin: UInt32(i)); now = now.addingTimeInterval(0.01) }
-        XCTAssertFalse(t.isActiveLocal(origin: 1))
-        XCTAssertTrue(t.isActiveLocal(origin: 40))
-    }
-
     func testEndpointParse() {
         XCTAssertEqual(InternetEndpoint.parse("relay.example.com:47800")?.host, "relay.example.com")
         XCTAssertEqual(InternetEndpoint.parse(" 1.2.3.4:47800 ")?.port, 47800)
@@ -80,13 +61,13 @@ final class InternetPathSelectorTests: XCTestCase {
     private var now = Date(timeIntervalSince1970: 1000)
     private lazy var sel = InternetPathSelector(clock: { self.now })
     private func advance(_ s: TimeInterval) { now = now.addingTimeInterval(s) }
-    /// Presencia cada 2 s durante `seconds` por el/los caminos indicados.
+    /// Presencia local cada 1 s durante `seconds` por el/los caminos indicados.
     private func beat(_ seconds: Int, origin: UInt32 = 7, local: Bool, internet: Bool = true) {
         var t = 0
         while t < seconds {
             if local { sel.noteLocal(origin: origin) }
             if internet { sel.noteInternet(origin: origin) }
-            advance(2); t += 2
+            advance(1); t += 1
         }
     }
 
@@ -107,11 +88,11 @@ final class InternetPathSelectorTests: XCTestCase {
         XCTAssertFalse(sel.shouldSendInternet(rosterCount: 1))   // todos cerca: cero audio
     }
 
-    func testLocalLossSwitchesToInternetAfterThreeSeconds() {
+    func testLocalLossSwitchesToInternetAfterOneAndAHalfSeconds() {
         beat(12, local: true)
         sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
         XCTAssertEqual(sel.path(origin: 7), .local)
-        advance(2.9); sel.noteInternet(origin: 7)
+        advance(1.4); sel.noteInternet(origin: 7)
         XCTAssertFalse(sel.shouldSendInternet(rosterCount: 1))
         advance(0.2); sel.noteInternet(origin: 7)
         XCTAssertEqual(sel.path(origin: 7), .internet)
@@ -121,7 +102,7 @@ final class InternetPathSelectorTests: XCTestCase {
     func testGapRestartsTheTenSecondCount() {
         beat(12, local: true)
         sel.noteLocal(origin: 7)
-        advance(5)                                 // hueco > 3 s sin evaluar el camino
+        advance(5)                                 // hueco > 1.5 s sin evaluar el camino
         sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
         XCTAssertEqual(sel.path(origin: 7), .internet)
         beat(6, local: true)
@@ -131,6 +112,26 @@ final class InternetPathSelectorTests: XCTestCase {
         XCTAssertEqual(sel.path(origin: 7), .local)
     }
 
+    /// El audio local llama a `noteLocal` igual que la presencia: sin presencia, el audio basta
+    /// para mantener "local" y para no pasar a internet.
+    func testLocalAudioAloneRefreshesProximity() {
+        beat(12, local: true)
+        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        XCTAssertEqual(sel.path(origin: 7), .local)
+        for _ in 0..<6 {                           // 6 s sin presencia, solo tramas de audio local
+            advance(1); sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)   // audio local
+        }
+        XCTAssertEqual(sel.path(origin: 7), .local)
+        XCTAssertFalse(sel.shouldSendInternet(rosterCount: 1))
+        advance(1.6); sel.noteInternet(origin: 7)
+        XCTAssertEqual(sel.path(origin: 7), .internet)
+    }
+    func testMeshIncomingExposesOrigin() {
+        let a = MeshRelay(), b = MeshRelay()
+        let pkt = a.wrapOutgoing(Data([1, 2, 3]))
+        XCTAssertEqual(b.processIncoming(pkt)?.origin, a.localOriginId)
+        XCTAssertEqual(b.processIncoming(pkt)?.origin, a.localOriginId)   // duplicado también
+    }
     func testOneFarMemberOpensTheGate() {
         beat(14, origin: 1, local: true)
         beat(0, origin: 2, local: false)
@@ -170,10 +171,10 @@ final class InternetPathSelectorTests: XCTestCase {
 final class InternetPathE2ETests: XCTestCase {
     func testNoAudioOverInternetWhileLocalThenAudioWhenFar() throws {
         let env = ProcessInfo.processInfo.environment
-        guard let host = env["RELAY_HOST"], let group = env["RELAY_GROUP"] else {
-            throw XCTSkip("Sin RELAY_HOST/RELAY_GROUP")
+        guard let host = env["RELAY_HOST"], let group = env["RELAY_GROUP"],
+              let portText = env["RELAY_PORT"], let port = UInt16(portText) else {
+            throw XCTSkip("Sin RELAY_HOST/RELAY_PORT/RELAY_GROUP")
         }
-        let port = UInt16(env["RELAY_PORT"] ?? "47800") ?? 47800
         let bOrigin: UInt32 = 0x0B0B0B0B
         var now = Date(timeIntervalSince1970: 5000)
         let selector = InternetPathSelector(clock: { now })
@@ -242,7 +243,7 @@ final class InternetPathE2ETests: XCTestCase {
         XCTAssertTrue(selector.isMember(origin: bOrigin))
 
         // 1) Presencia local simulada estable (>10 s): cero audio por internet, la presencia sí sale.
-        for _ in 0..<7 { selector.noteLocal(origin: bOrigin); now = now.addingTimeInterval(2); selector.noteInternet(origin: bOrigin) }
+        for _ in 0..<14 { selector.noteLocal(origin: bOrigin); now = now.addingTimeInterval(1); selector.noteInternet(origin: bOrigin) }
         selector.noteLocal(origin: bOrigin)
         XCTAssertEqual(selector.path(origin: bOrigin), .local)
         for _ in 0..<5 { sendFromA("voz-cerca"); Thread.sleep(forTimeInterval: 0.02) }
@@ -252,7 +253,7 @@ final class InternetPathE2ETests: XCTestCase {
         XCTAssertEqual(count("presencia"), 1, "la presencia sí sale siempre")
 
         // 2) Sin presencia local (B se alejó): el audio sale por internet.
-        now = now.addingTimeInterval(4); selector.noteInternet(origin: bOrigin)
+        now = now.addingTimeInterval(2); selector.noteInternet(origin: bOrigin)
         XCTAssertEqual(selector.path(origin: bOrigin), .internet)
         for _ in 0..<5 { sendFromA("voz-lejos"); Thread.sleep(forTimeInterval: 0.02) }
         Thread.sleep(forTimeInterval: 1.5)

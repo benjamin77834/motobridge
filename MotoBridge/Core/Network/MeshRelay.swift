@@ -41,6 +41,7 @@ final class MeshRelay {
         let isNew: Bool            // ¿procesar/reproducir?
         let relay: Data?           // paquete a reenviar a otros vecinos (o nil)
         let hops: Int              // saltos que recorrió (0 = directo)
+        let origin: UInt32         // originId de quien generó el paquete
     }
 
     /// Procesa un paquete recibido: decide si reproducirlo y si reenviarlo.
@@ -53,7 +54,7 @@ final class MeshRelay {
         lock.lock(); defer { lock.unlock() }
         let key = (UInt64(origin) << 32) | UInt64(packet)
         if seen.contains(key) {
-            return Incoming(payload: payload, isNew: false, relay: nil, hops: hops) // ya visto
+            return Incoming(payload: payload, isNew: false, relay: nil, hops: hops, origin: origin) // ya visto
         }
         markSeen(origin: origin, packet: packet)
 
@@ -62,7 +63,7 @@ final class MeshRelay {
         if ttl > 1 {
             relay = Self.pack(origin: origin, packet: packet, ttl: ttl - 1, payload: payload)
         }
-        return Incoming(payload: payload, isNew: true, relay: relay, hops: hops)
+        return Incoming(payload: payload, isNew: true, relay: relay, hops: hops, origin: origin)
     }
 
     private func markSeen(origin: UInt32, packet: UInt32) {

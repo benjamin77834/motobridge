@@ -6,13 +6,15 @@ import Foundation
 ///
 /// - Miembros: orígenes de los que llegó algún paquete por el relay en ≤ `memberTTL`.
 /// - Presencia local: la última presencia local de ese origen (`noteLocal`).
-/// - Histéresis por origen: pasa a `.internet` tras `toInternetAfter` s sin presencia
+/// - Histéresis por origen: pasa a `.internet` tras `toInternetAfter` s sin presencia ni audio local (ambos llaman a `noteLocal`),
 ///   local; vuelve a `.local` solo tras `toLocalAfter` s de presencia local continua
 ///   (un hueco mayor que `toInternetAfter` reinicia la cuenta).
 /// - Un origen nunca visto localmente está en `.internet`.
 final class InternetPathSelector {
     enum Path: Equatable { case local, internet }
-    static let toInternetAfter: TimeInterval = 3
+    static let toInternetAfter: TimeInterval = 1.5
+    /// Ventana de la regla R del receptor (descartar el audio de internet de un origen oído en local).
+    static let ruleRWindow: TimeInterval = 3
     static let toLocalAfter: TimeInterval = 10
     static let memberTTL: TimeInterval = 10
     static let maxOrigins = 32
@@ -50,12 +52,12 @@ final class InternetPathSelector {
         entries[origin] = e
     }
 
-    /// ¿Se oyó a este origen por la red local en los últimos `toInternetAfter` s?
+    /// ¿Se oyó a este origen por la red local en los últimos `ruleRWindow` s?
     /// (Es la regla R del receptor: el audio de internet de ese origen se descarta.)
     func isActiveLocal(origin: UInt32) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard let t = entries[origin]?.lastLocal else { return false }
-        return clock().timeIntervalSince(t) <= Self.toInternetAfter
+        return clock().timeIntervalSince(t) <= Self.ruleRWindow
     }
 
     /// Camino actual con histéresis. nil si el origen no se conoce.

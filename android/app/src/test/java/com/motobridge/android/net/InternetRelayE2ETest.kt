@@ -18,12 +18,11 @@ class InternetRelayE2ETest {
     private fun env(k: String) = System.getenv(k)?.takeIf { it.isNotBlank() }
 
     @Test fun transportTalksToAnotherClientOfTheGroup() {
-        val host = env("RELAY_HOST"); val group = env("RELAY_GROUP")
-        assumeTrue(host != null && group != null)
-        val port = env("RELAY_PORT")?.toInt() ?: 47800
+        val host = env("RELAY_HOST"); val group = env("RELAY_GROUP"); val port = env("RELAY_PORT")?.toIntOrNull()
+        assumeTrue(host != null && group != null && port != null)
 
         // Cliente B crudo (mismo códec).
-        val sock = DatagramSocket().apply { soTimeout = 3000; connect(InetAddress.getByName(host), port) }
+        val sock = DatagramSocket().apply { soTimeout = 3000; connect(InetAddress.getByName(host), port!!) }
         fun rx(): InternetRelayPacket.Message? {
             val p = DatagramPacket(ByteArray(2048), 2048)
             return try { sock.receive(p); InternetRelayPacket.decode(p.data, p.length) } catch (_: Exception) { null }
@@ -35,7 +34,7 @@ class InternetRelayE2ETest {
         val peers = AtomicReference<List<String>>(emptyList())
         val got = AtomicReference<Pair<String, ByteArray>?>(null)
         val gotLatch = CountDownLatch(1)
-        val a = InternetTransport(host!!, port, group!!, "e2e-android-uid", "E2E-Android", 0x0A0B0C0D)
+        val a = InternetTransport(host!!, port!!, group!!, "e2e-android-uid", "E2E-Android", 0x0A0B0C0D)
         a.onState = { if (it == TransportState.CONNECTED) connected.countDown() }
         a.onPeers = { peers.set(it) }
         a.onAudio = { id, d -> got.set(id to d); gotLatch.countDown() }
