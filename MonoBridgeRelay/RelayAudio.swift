@@ -34,6 +34,7 @@ final class RelayAudio {
     private let jitterGate = PlaybackJitterGate<AVAudioPCMBuffer>()
     private let gateLock = NSLock()
     private var gateGeneration = 0
+    private var lastScheduled: AVAudioPCMBuffer?
     private static func nowMs() -> Int { Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
 
     private let codec: AudioCodec = PCMCodec()
@@ -179,6 +180,10 @@ final class RelayAudio {
 
     /// Programa lo que liberó el gate (llamar con gateLock tomado para conservar el orden).
     private func schedule(_ rel: PlaybackJitterGate<AVAudioPCMBuffer>.Release, generation: Int) {
+        if rel.concealGap, let last = lastScheduled, let c = PlaybackJitterGate<AVAudioPCMBuffer>.concealment(from: last) {
+            playerNode.scheduleBuffer(c, at: nil, options: [], completionHandler: nil)
+        }
+        if let l = rel.items.last { lastScheduled = l }
         for (i, buf) in rel.items.enumerated() {
             var when: AVAudioTime?
             if i == 0, let d = rel.startDelayMs {

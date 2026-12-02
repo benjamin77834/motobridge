@@ -83,6 +83,24 @@ final class PlaybackJitterGateTests: XCTestCase {
         XCTAssertEqual(drops, 0)
     }
 
+    func testGapRestartRequestsConcealmentAndGrowsCushionByGapLength() {
+        let gate = PlaybackJitterGate<Int>()
+        _ = gate.push(0, nowMs: 0)
+        _ = gate.played(nowMs: 100)                        // se vació a los 100 ms
+        let r = gate.push(1, nowMs: 160)                   // el hueco duró 60 ms
+        XCTAssertTrue(r.concealGap)
+        XCTAssertEqual(r.startDelayMs, 120)                // 80 + max(20, 60), tope 120
+    }
+    func testJitter150LongRunConverges() {
+        var gaps = 0, drops = 0
+        for seed in 1...5 as ClosedRange<UInt64> {
+            let r = simulate(bursts: 300, jitterMs: 150, seed: seed)
+            gaps += r.gaps; drops += r.dropped
+        }
+        print("JITTER0-150 (5 semillas x 30 s): huecos=\(gaps) descartes=\(drops)")
+        XCTAssertEqual(drops, 0)
+        XCTAssertLessThanOrEqual(gaps, 5)   // solo el hueco de aprendizaje de cada semilla; luego el colchón ya cubre
+    }
     func testReportsBaselineGapsForModerateJitter() {
         var naive = 0, gate = 0
         for seed in 1...5 as ClosedRange<UInt64> {
@@ -121,11 +139,11 @@ final class PlaybackJitterGateTests: XCTestCase {
         XCTAssertEqual(first.startDelayMs, 80)
         _ = gate.played(nowMs: 100)                        // se vació
         let second = gate.push(1, nowMs: 150)              // sigue la misma frase
-        XCTAssertEqual(second.startDelayMs, 100)
+        XCTAssertEqual(second.startDelayMs, 120)   // 80 + hueco de 50 ms (60), tope 120
         XCTAssertEqual(gate.stats.gaps, 1)
         _ = gate.played(nowMs: 300)
         let newPhrase = gate.push(2, nowMs: 5000)          // frase nueva: no cuenta como hueco
         XCTAssertEqual(gate.stats.gaps, 1)
-        XCTAssertEqual(newPhrase.startDelayMs, 100)
+        XCTAssertEqual(newPhrase.startDelayMs, 120)
     }
 }

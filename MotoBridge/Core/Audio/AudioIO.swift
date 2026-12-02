@@ -277,6 +277,8 @@ final class AudioIO {
         return jitterGate.stats
     }
     private var lastLoggedGaps = 0
+    /// Última trama entregada al reproductor (base del ocultamiento de huecos).
+    private var lastScheduled: AVAudioPCMBuffer?
 
     private func resetPendingBuffers() {
         pendingLock.lock()
@@ -290,6 +292,10 @@ final class AudioIO {
     /// `startDelayMs` en el futuro; los siguientes van pegados (sin huecos entre tramas).
     private func schedule(_ rel: PlaybackJitterGate<AVAudioPCMBuffer>.Release, generation: Int) {
         for _ in 0..<rel.droppedFrames { onPacketDropped?() }
+        if rel.concealGap, let last = lastScheduled, let c = PlaybackJitterGate<AVAudioPCMBuffer>.concealment(from: last) {
+            playerNode.scheduleBuffer(c, at: nil, options: [], completionHandler: nil)
+        }
+        if let l = rel.items.last { lastScheduled = l }
         for (i, buf) in rel.items.enumerated() {
             var when: AVAudioTime?
             if i == 0, let d = rel.startDelayMs {

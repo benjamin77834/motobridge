@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 
 /// Lógica pura (sin AVFoundation) del jitter buffer de reproducción, compartida por iOS y Mac.
 ///
@@ -23,6 +24,8 @@ final class PlaybackJitterGate<T> {
         /// Si no es nil, el primer elemento debe empezar a sonar dentro de estos ms (el resto sigue sin huecos).
         var startDelayMs: Int?
         var droppedFrames = 0
+        /// true si la cola se vació en medio de una frase: conviene tapar el silencio con `concealment`.
+        var concealGap = false
     }
     struct Stats { var gaps = 0; var droppedFrames = 0; var targetMs = PlaybackJitterGate.startTargetMs; var depthMs = 0 }
 
@@ -57,7 +60,10 @@ final class PlaybackJitterGate<T> {
             needsStart = false
             if let s = starvedAt, nowMs - s < 400 {
                 stats.gaps += 1; lastGapAt = nowMs
-                stats.targetMs = min(Self.maxTargetMs, stats.targetMs + 20)
+                // El colchón sube al menos 20 ms, o lo que duró el hueco (redondeado a 20 ms) si fue mayor.
+                let missed = ((nowMs - s) + frameMs - 1) / frameMs * frameMs
+                stats.targetMs = min(Self.maxTargetMs, stats.targetMs + max(20, missed))
+                rel.concealGap = true
             } else if let g = lastGapAt, nowMs - g > 10_000, stats.targetMs > Self.minTargetMs {
                 stats.targetMs = max(Self.minTargetMs, stats.targetMs - 10)
             }
@@ -92,4 +98,19 @@ final class PlaybackJitterGate<T> {
         }
     }
     private func updateDepth() { stats.depthMs = (queue.count + inPlayer) * frameMs }
+}
+
+extension PlaybackJitterGate where T == AVAudioPCMBuffer {
+    /// Ocultamiento simple de un hueco: repite la última trama (Float32) con fundido de salida a 0,
+    /// para que el corte no suene a clic ni a silencio brusco.
+    static func concealment(from last: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let src = last.floatChannelData,
+              let out = AVAudioPCMBuffer(pcmFormat: last.format, frameCapacity: last.frameLength),
+              let dst = out.floatChannelData else { return nil }
+        let n = Int(last.frameLength)
+        guard n > 0 else { return nil }
+        out.frameLength = last.frameLength
+        for i in 0..<n { dst[0][i] = src[0][i] * 0.5 * (1 - Float(i) / Float(n)) }
+        return out
+    }
 }
