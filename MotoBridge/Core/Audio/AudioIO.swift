@@ -18,6 +18,11 @@ enum AudioIOError: Error {
 }
 
 final class AudioIO {
+    /// Sample rate y canales de la entrada vigente. Inyectable para pruebas.
+    var inputFormatProvider: (AudioIO) -> (sampleRate: Double, channels: AVAudioChannelCount) = {
+        let f = $0.engine.inputNode.outputFormat(forBus: 0)
+        return (f.sampleRate, f.channelCount)
+    }
     /// El formato de entrada sirve para instalar el tap solo con sample rate y canales > 0.
     static func isUsableInputFormat(sampleRate: Double, channels: AVAudioChannelCount) -> Bool {
         sampleRate > 0 && channels > 0
@@ -95,7 +100,7 @@ final class AudioIO {
     var outputGain: Float = 1.0
 
     private let log = Logger.shared
-    private var isRunning = false
+    private(set) var isRunning = false
 
     init() {
         self.networkFormat = AVAudioFormat(
@@ -127,7 +132,11 @@ final class AudioIO {
 
     // MARK: - Ciclo de vida
 
+    /// Serializa start/stop/restart: se llaman desde audioQueue y desde la cola principal
+    /// (AVAudioEngineConfigurationChange) y no deben solaparse.
+    private let lifecycleLock = NSRecursiveLock()
     func start() throws {
+        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
         guard !isRunning else { return }
 
         // Cancelación de eco (AEC) nativa de iOS. Permite manos libres
@@ -158,12 +167,23 @@ final class AudioIO {
         // El conversor de captura se crea perezosamente con el formato real del
         // primer buffer que llega.
         let input = engine.inputNode
+        // Con la ruta aún cambiando (p. ej. AirPods) el formato puede ser 0 Hz y
+        // installTap lanza una NSException (SIGABRT). Se falla con un error normal.
+        let inFmt = inputFormatProvider(self)
+        guard Self.isUsableInputFormat(sampleRate: inFmt.sampleRate, channels: inFmt.channels) else {
+            log.warning(.audioSession, "Formato de entrada inválido (\(inFmt.sampleRate) Hz, \(inFmt.channels) canales); no se instala el tap")
+            throw AudioIOError.invalidInputFormat
+        }
+        input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             self?.handleCapturedBuffer(buffer)
         }
 
         engine.prepare()
-        try engine.start()
+        do { try engine.start() } catch {
+            input.removeTap(onBus: 0)
+            throw error
+        }
         isRunning = true
         let hwOut = engine.outputNode.inputFormat(forBus: 0)
         let route = AVAudioSession.sharedInstance().currentRoute
@@ -173,6 +193,7 @@ final class AudioIO {
     }
 
     func stop() {
+        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
         guard isRunning else { return }
         engine.inputNode.removeTap(onBus: 0)
         receiveDecoder.reset()
@@ -188,6 +209,7 @@ final class AudioIO {
     /// Necesario tras cambiar la entrada preferida (setPreferredInput), porque
     /// el inputNode del engine queda ligado a la ruta anterior.
     func restart() throws {
+        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
         let wasTransmitting = isTransmitting
         stop()
         try start()

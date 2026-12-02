@@ -1932,7 +1932,12 @@ final class NetworkBridgeController: ObservableObject {
     /// el nuevo formato en el siguiente route-change automáticamente.
     func selectInput(_ option: AudioInputOption) {
         // Feedback inmediato: el usuario ve que se está preparando el audífono.
-        DispatchQueue.main.async { self.headsetPreparing = "Preparando \(option.name)…" }
+        let preparingText = "Preparando \(option.name)…"
+        DispatchQueue.main.async { self.headsetPreparing = preparingText }
+        // Tope de ~5 s: el aviso se limpia aunque audioQueue esté ocupada o falle.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            if self.headsetPreparing == preparingText { self.headsetPreparing = "" }
+        }
         audioQueue.async { [weak self] in
             guard let self else { return }
             guard let port = (self.audioSession.availableInputs ?? []).first(where: { $0.uid == option.id }) else {
@@ -2011,7 +2016,14 @@ final class NetworkBridgeController: ObservableObject {
             // Salida al dispositivo Bluetooth (no al altavoz): .none deja que iOS
             // enrute a los AirPods, que son la ruta preferida conectada.
             try? self.audioSession.overrideOutputAudioPort(.none)
-            try? self.audioIO.restart()
+            // La ruta Bluetooth puede tardar en dar un formato de entrada válido
+            // (0 Hz): reintenta unas veces en vez de abortar.
+            for attempt in 0..<5 {
+                do { try self.audioIO.restart(); break } catch {
+                    self.log.warning(.audioRoute, "AirPods: reinicio de audio falló (intento \(attempt + 1)): \(error.localizedDescription)")
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            }
             self.refreshInputs()
             if self.isRunning {
                 DispatchQueue.main.async {
