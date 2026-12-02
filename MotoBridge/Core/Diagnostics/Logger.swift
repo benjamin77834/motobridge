@@ -88,17 +88,36 @@ final class Logger: ObservableObject {
     func log(_ level: LogLevel, _ category: LogCategory, _ message: String) {
         guard level >= minimumLevel else { return }
         let entry = LogEntry(level: level, category: category, message: message)
-
-        // Consola para desarrollo.
-        print(entry.formattedLine)
-
-        DispatchQueue.main.async { [weak self] in
+        // Consola y publicación fuera del hilo principal; la UI recibe las entradas en lote (cada 0,5 s).
+        queue.async { [weak self] in
             guard let self else { return }
-            self.entries.append(entry)
-            if self.entries.count > self.maxEntries {
-                self.entries.removeFirst(self.entries.count - self.maxEntries)
+            print(entry.formattedLine)
+            self.pendingLock.lock()
+            self.pending.append(entry)
+            let needsFlush = !self.flushScheduled
+            self.flushScheduled = true
+            self.pendingLock.unlock()
+            if needsFlush {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.flushPending() }
             }
         }
+    }
+    private let pendingLock = NSLock()
+    private var pending: [LogEntry] = []
+    private var flushScheduled = false
+
+    /// Aplica en main todo lo acumulado con una sola publicación.
+    func flushPending() {
+        pendingLock.lock()
+        let batch = pending
+        pending = []
+        flushScheduled = false
+        pendingLock.unlock()
+        guard !batch.isEmpty else { return }
+        var all = entries
+        all.append(contentsOf: batch)
+        if all.count > maxEntries { all.removeFirst(all.count - maxEntries) }
+        entries = all
     }
 
     // Atajos.
@@ -109,6 +128,7 @@ final class Logger: ObservableObject {
 
     func clear() {
         DispatchQueue.main.async { [weak self] in
+            self?.pendingLock.lock(); self?.pending = []; self?.pendingLock.unlock()
             self?.entries.removeAll()
         }
     }

@@ -20,7 +20,7 @@ final class NetworkBridgeController: ObservableObject {
     static let shared = NetworkBridgeController()
 
     private(set) var peer = PeerBridgeSession()   // transporte Apple (Multipeer)
-    private let audioIO = AudioIO()
+    let audioIO = AudioIO()   // internal para pruebas (UIPublishRateTests)
     private let audioSession = AVAudioSession.sharedInstance()
     private let log = Logger.shared
     private var cancellables = Set<AnyCancellable>()
@@ -491,7 +491,7 @@ final class NetworkBridgeController: ObservableObject {
                 guard let incoming = self.mesh.processIncoming(data) else { return }
                 guard incoming.isNew else {
                     if let origin { self.pathSelector.noteDuplicateDropped(origin: origin) }
-                    DispatchQueue.main.async { self.internetDuplicatesDropped += 1 }
+                    self.addPending { $0.duplicates += 1 }
                     return
                 }
                 payload = incoming.payload; hops = incoming.hops
@@ -501,11 +501,11 @@ final class NetworkBridgeController: ObservableObject {
                     // La voz solo se descarta si ese origen entregó AUDIO por la red local hace ≤ 3 s.
                     // Que su presencia llegue por local no basta: sería descartar su único audio.
                     guard self.pathSelector.acceptInternetAudio(origin: origin) else {
-                        DispatchQueue.main.async { self.internetDuplicatesDropped += 1 }
+                        self.addPending { $0.duplicates += 1 }
                         return
                     }
                 } else if self.pathSelector.isActiveLocal(origin: origin) {
-                    DispatchQueue.main.async { self.internetDuplicatesDropped += 1 }   // presencia/texto duplicados
+                    self.addPending { $0.duplicates += 1 }   // presencia/texto duplicados
                     return
                 }
             }
@@ -806,7 +806,10 @@ final class NetworkBridgeController: ObservableObject {
     private var focusTimer: Timer?
 
     /// Nivel de entrada del micrófono (0.0–1.0) para el medidor visual.
-    @Published private(set) var inputLevel: Float = 0
+    /// El nivel vive en su propio objeto observable: solo el medidor se redibuja (~15 fps),
+    /// no toda la pantalla que observa al controlador.
+    let levelMeter = InputLevelMeter()
+    var inputLevel: Float { levelMeter.level }
 
     /// Descripción del puerto de entrada activo (para diagnóstico).
     @Published private(set) var inputRoute: String = "—"
@@ -878,15 +881,16 @@ final class NetworkBridgeController: ObservableObject {
         // ajusta al final del init (puede levantar también el canal Universal).
         self.transport = peer
         wireTransport(peer)
+        startHighFrequencyFlush()
 
         // Nivel de entrada -> medidor visual.
         audioIO.onInputLevel = { [weak self] level in
-            DispatchQueue.main.async { self?.inputLevel = level }
+            self?.publishInputLevel(level)
         }
         // Nivel de voz ENTRANTE -> detector de rumbo del Modo Rescate (la señal
         // más fuerte indica hacia dónde conviene buscar, combinado con brújula).
         audioIO.onPacketDropped = { [weak self] in
-            DispatchQueue.main.async { self?.packetsDropped += 1 }
+            self?.addPending { $0.dropped += 1 }
         }
         audioIO.onReceivedLevel = { [weak self] level in
             guard let self, self.rescueMode else { return }
@@ -912,11 +916,13 @@ final class NetworkBridgeController: ObservableObject {
             // En modo puente, mi voz también sale por el otro transporte (Android).
             self.gatewayTransport?.sendAudio(toSend)
             self.sendInternet(toSend)
-            DispatchQueue.main.async {
-                self.packetsSent += 1
-                if self.packetsSent % 20 == 1 {
-                    self.log.info(.bridge, "TX audio #\(self.packetsSent)")
-                }
+            self.hfLock.lock()
+            self.hfPending.sent += 1
+            self.hfSentTotal += 1
+            let sentTotal = self.hfSentTotal
+            self.hfLock.unlock()
+            if sentTotal % 20 == 1 {
+                self.log.info(.bridge, "TX audio #\(sentTotal)")
             }
         }
 
@@ -1188,18 +1194,84 @@ final class NetworkBridgeController: ObservableObject {
                                altitudeMeters: Double? = nil, batteryPercent: Int? = nil) {
         log.info(.bridge, "RADAR: latido de \"\(name)\" (yo soy \"\(localName)\"), hops=\(hops)")
         guard name != localName else { return }  // no me cuento a mí
-        DispatchQueue.main.async {
-            if let idx = self.riderSignals.firstIndex(where: { $0.name == name }) {
-                self.riderSignals[idx].hops = hops
-                self.riderSignals[idx].lastSeen = Date()
-                if let a = altitudeMeters { self.riderSignals[idx].altitudeMeters = a }
-                if let b = batteryPercent { self.riderSignals[idx].batteryPercent = b }
-            } else {
-                self.riderSignals.append(RiderSignal(name: name, hops: hops, lastSeen: Date(),
-                                                     altitudeMeters: altitudeMeters,
-                                                     batteryPercent: batteryPercent))
+        // Se acumula y se publica en lote (flushHighFrequencyUI): una sola asignación de riderSignals.
+        hfLock.lock()
+        var u = hfPending.seen[name] ?? PendingSeen(hops: hops, lastSeen: Date())
+        u.hops = hops; u.lastSeen = Date()
+        if let a = altitudeMeters { u.altitudeMeters = a }
+        if let b = batteryPercent { u.batteryPercent = b }
+        hfPending.seen[name] = u
+        hfLock.unlock()
+    }
+
+    // MARK: - Publicación en lote de estado de alta frecuencia
+    // Antes cada trama (50/s por rider) mutaba un @Published y re-evaluaba toda la vista (objectWillChange).
+    // Ahora los contadores se acumulan bajo lock y se publican 2 veces por segundo; el nivel va a su propio objeto.
+
+    struct PendingSeen {
+        var hops: Int
+        var lastSeen: Date
+        var altitudeMeters: Double?
+        var batteryPercent: Int?
+    }
+    struct PendingUI {
+        var sent = 0, received = 0, dropped = 0, duplicates = 0
+        var seen: [String: PendingSeen] = [:]
+        var isEmpty: Bool { sent == 0 && received == 0 && dropped == 0 && duplicates == 0 && seen.isEmpty }
+    }
+    private let hfLock = NSLock()
+    private var hfPending = PendingUI()
+    private var hfSentTotal = 0
+    private var hfLastLevelAt: TimeInterval = 0
+    private var hfFlushTimer: Timer?
+
+    private func addPending(_ f: (inout PendingUI) -> Void) {
+        hfLock.lock(); f(&hfPending); hfLock.unlock()
+    }
+
+    /// Medidor de nivel a ~15 fps como máximo.
+    private func publishInputLevel(_ level: Float) {
+        let now = ProcessInfo.processInfo.systemUptime
+        hfLock.lock()
+        let due = now - hfLastLevelAt >= 1.0 / 15.0
+        if due { hfLastLevelAt = now }
+        hfLock.unlock()
+        guard due else { return }
+        DispatchQueue.main.async { [meter = levelMeter] in meter.level = level }
+    }
+
+    /// Aplica en main, en una sola pasada, lo acumulado desde el último lote. Solo publica lo que cambió.
+    func flushHighFrequencyUI() {
+        hfLock.lock()
+        let p = hfPending
+        hfPending = PendingUI()
+        hfLock.unlock()
+        guard !p.isEmpty else { return }
+        if p.sent > 0 { packetsSent += p.sent }
+        if p.received > 0 { packetsReceived += p.received }
+        if p.dropped > 0 { packetsDropped += p.dropped }
+        if p.duplicates > 0 { internetDuplicatesDropped += p.duplicates }
+        if !p.seen.isEmpty {
+            var signals = riderSignals
+            for (name, u) in p.seen {
+                if let idx = signals.firstIndex(where: { $0.name == name }) {
+                    signals[idx].hops = u.hops
+                    signals[idx].lastSeen = u.lastSeen
+                    if let a = u.altitudeMeters { signals[idx].altitudeMeters = a }
+                    if let b = u.batteryPercent { signals[idx].batteryPercent = b }
+                } else {
+                    signals.append(RiderSignal(name: name, hops: u.hops, lastSeen: u.lastSeen,
+                                               altitudeMeters: u.altitudeMeters, batteryPercent: u.batteryPercent))
+                }
             }
+            riderSignals = signals
         }
+    }
+
+    private func startHighFrequencyFlush() {
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.flushHighFrequencyUI() }
+        RunLoop.main.add(t, forMode: .common)
+        hfFlushTimer = t
     }
 
     /// Capacidades por vecino/origen (spec protocol-capabilities-baseline). Los ids de
@@ -1264,6 +1336,7 @@ final class NetworkBridgeController: ObservableObject {
     }
     private func stopPresenceTimer() {
         presenceTimer?.invalidate(); presenceTimer = nil
+        hfLock.lock(); hfPending.seen = [:]; hfLock.unlock()
         DispatchQueue.main.async { self.riderSignals = [] }
     }
 
@@ -1600,7 +1673,7 @@ final class NetworkBridgeController: ObservableObject {
     /// - grupo: siempre.
     /// - privado: solo si soy el destinatario (modo b: sigo oyendo al grupo).
     /// - alarma: siempre, con prioridad (aviso por voz).
-    private func playChanneled(_ data: Data, hops: Int = 0, neighborId: String = "") {
+    func playChanneled(_ data: Data, hops: Int = 0, neighborId: String = "") {
         guard let msg = VoiceChannel.unwrap(data) else {
             // Compatibilidad: si no trae cabecera de canal, tratar como grupo.
             audioIO.playReceivedAudio(data, from: neighborId)
@@ -1699,7 +1772,7 @@ final class NetworkBridgeController: ObservableObject {
             }
             return
         }
-        DispatchQueue.main.async { self.packetsReceived += 1 }
+        addPending { $0.received += 1 }
     }
 
     /// Cambia el modo de transporte. Solo permitido con el bridge detenido.
@@ -2368,4 +2441,9 @@ final class NetworkBridgeController: ObservableObject {
             log.error(.audioSession, "Error desactivando AudioSession: \(error.localizedDescription)")
         }
     }
+}
+
+/// Nivel del micrófono (0–1) en un objeto observable aparte para que solo el medidor se redibuje.
+final class InputLevelMeter: ObservableObject {
+    @Published var level: Float = 0
 }

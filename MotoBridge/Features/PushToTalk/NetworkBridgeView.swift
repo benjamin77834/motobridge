@@ -1128,16 +1128,7 @@ struct NetworkBridgeView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Nivel de micrófono")
                     .font(.subheadline)
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color.secondary.opacity(0.2))
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(controller.inputLevel > 0.02 ? Color.green : Color.gray)
-                            .frame(width: geo.size.width * CGFloat(min(1, controller.inputLevel)))
-                    }
-                }
-                .frame(height: 16)
+                InputLevelBar(meter: controller.levelMeter)
                 Text("Entrada: \(controller.inputRoute)")
                     .font(.caption2).foregroundStyle(.secondary)
             }
@@ -1383,5 +1374,22 @@ struct SubgroupEditor: View {
                 }
             }
         }
+    }
+}
+
+/// Barra del medidor de micrófono. Observa solo el medidor, así el resto de la pantalla no se redibuja con cada nivel.
+private struct InputLevelBar: View {
+    @ObservedObject var meter: InputLevelMeter
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color.secondary.opacity(0.2))
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(meter.level > 0.02 ? Color.green : Color.gray)
+                    .frame(width: geo.size.width * CGFloat(min(1, meter.level)))
+            }
+        }
+        .frame(height: 16)
     }
 }
