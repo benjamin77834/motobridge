@@ -56,7 +56,7 @@ final class AudioIO {
     var onVoiceStateChange: ((Bool) -> Void)?
     private var lastVoiceState = false
 
-    private let engine = AVAudioEngine()
+    let engine = AVAudioEngine()
 
     /// Formato en el que viaja el audio por la red.
     private let networkFormat: AVAudioFormat
@@ -119,6 +119,9 @@ final class AudioIO {
     }
 
     private var configObserver: NSObjectProtocol?
+    /// Serializa start/stop/restart: la notificación de cambio de configuración (main) y la selección de
+    /// AirPods (audioQueue) podían reiniciar a la vez.
+    private let lifecycleLock = NSRecursiveLock()
 
     /// El sistema detuvo el engine (cambio de formato/ruta de hardware). Se
     /// reinicia para que no quede parado y descartando todo el audio entrante.
@@ -133,6 +136,7 @@ final class AudioIO {
     // MARK: - Ciclo de vida
 
     func start() throws {
+        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
         guard !isRunning else { return }
 
         // Cancelación de eco (AEC) nativa de iOS. Permite manos libres
@@ -189,11 +193,15 @@ final class AudioIO {
     }
 
     func stop() {
+        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
         guard isRunning else { return }
         engine.inputNode.removeTap(onBus: 0)
         receiveDecoder.reset()
-        resetPendingBuffers()   // antes de parar el player: sus avisos de buffers pendientes ya no cuentan
+        // Primero se para el engine y después se sueltan los nodos: detach sobre un grafo en plena
+        // reconfiguración de ruta lanzaba una NSException (SIGABRT, build 26). La generación evita que
+        // los avisos de buffers pendientes cuenten.
         engine.stop()
+        resetPendingBuffers()
         captureConverter = nil
         captureRemainder = Data()
         isRunning = false
@@ -204,6 +212,7 @@ final class AudioIO {
     /// Necesario tras cambiar la entrada preferida (setPreferredInput), porque
     /// el inputNode del engine queda ligado a la ruta anterior.
     func restart() throws {
+        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
         let wasTransmitting = isTransmitting
         stop()
         try start()
@@ -333,7 +342,7 @@ final class AudioIO {
         }
         return total
     }
-    private func resetPendingBuffers() {
+    func resetPendingBuffers() {
         pendingLock.lock()
         for src in sources.values { removeLocked(src) }
         sources.removeAll()
@@ -344,8 +353,17 @@ final class AudioIO {
         src.alive = false
         src.gate.reset()
         src.node.stop()
-        engine.detach(src.node)
+        // detach de un nodo que no está en este engine lanza NSException.
+        if src.node.engine === engine { engine.detach(src.node) }
     }
+    #if DEBUG
+    /// Solo pruebas: crea emisores con nodos adjuntos sin arrancar el engine.
+    func debugAttachSources(_ keys: [String]) -> [AVAudioPlayerNode] {
+        playbackNodeFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.networkSampleRate, channels: Self.networkChannels, interleaved: false)
+        pendingLock.lock(); defer { pendingLock.unlock() }
+        return keys.compactMap { sourceLocked($0)?.node }
+    }
+    #endif
     /// Devuelve (o crea) el emisor `key`. Con `pendingLock` tomado y el engine corriendo.
     private func sourceLocked(_ key: String) -> Source? {
         if let s = sources[key] { return s }

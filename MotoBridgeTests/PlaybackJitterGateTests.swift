@@ -187,5 +187,16 @@ final class AudioIOInputFormatTests: XCTestCase {
         XCTAssertThrowsError(try io.start()) { XCTAssertEqual($0 as? AudioIOError, .invalidInputFormat) }
         XCTAssertFalse(io.isRunning)
     }
+
+    /// Regresión build 26: soltar los emisores con un nodo ya desconectado del engine abortaba por NSException.
+    func testResetPendingBuffersToleratesNodeDetachedFromEngine() {
+        let io = AudioIO()
+        let nodes = io.debugAttachSources(["a", "b"])
+        XCTAssertEqual(nodes.count, 2)
+        io.engine.detach(nodes[0])   // la reconfiguración de ruta ya lo soltó
+        io.resetPendingBuffers()
+        io.resetPendingBuffers()     // idempotente
+        XCTAssertNil(nodes[1].engine)
+    }
 }
 #endif
