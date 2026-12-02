@@ -6,8 +6,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.motobridge.android.audio.AudioIO
-import com.motobridge.android.audio.OpusCodec
-import com.motobridge.android.audio.PcmCodec
+import com.motobridge.android.audio.AudioCodecChoice
+import com.motobridge.android.net.ListenMode
 import com.motobridge.android.net.InternetEndpoint
 import com.motobridge.android.net.InternetNetworkWatcher
 import com.motobridge.android.net.InternetTransport
@@ -146,8 +146,57 @@ class BridgeController(context: Context) {
     var noiseGate by mutableStateOf(0.015f)
         private set
 
-    var opusEnabled by mutableStateOf(false)
+    /** Codec con el que ENVIO (PCM por defecto, persistido). Recibo PCM, Opus y ADPCM segun el byte de cada paquete.
+     *  Las apps anteriores a ADPCM no entienden 0x02 (PROTOCOL.md). */
+    var audioCodec by mutableStateOf(AudioCodecChoice.fromId(prefs.getString("audioCodec", null)))
         private set
+    /** Aviso si el codec elegido no se pudo crear y se envia PCM (el selector sigue mostrando la eleccion). */
+    var audioCodecNotice by mutableStateOf<String?>(null)
+        private set
+    /** Ahorro de datos: solo enviar audio cuando hablas. Activado por defecto; no aplica en walkie. */
+    var dataSaver by mutableStateOf(prefs.getBoolean("dataSaver", true))
+        private set
+    /** true mientras mi voz se esta enviando (voz detectada + hangover). */
+    var voiceTransmitting by mutableStateOf(false)
+        private set
+    /** "Escucha profunda": 5 min sin voz de nadie (presencia por internet cada 8 s). */
+    var deepListening by mutableStateOf(false)
+        private set
+    /** Audio enviado/recibido en esta sesion (bytes de aplicacion, sin presencia ni cabeceras IP/UDP). */
+    var sessionAudioBytesSent by mutableStateOf(0L)
+        private set
+    var sessionAudioBytesReceived by mutableStateOf(0L)
+        private set
+    private val sessionSentRaw = java.util.concurrent.atomic.AtomicLong()
+    private val sessionReceivedRaw = java.util.concurrent.atomic.AtomicLong()
+    private val listenMode = ListenMode()
+    private var lastInternetPresenceAt = 0L
+    fun updateAudioCodec(choice: AudioCodecChoice) {
+        audioCodec = choice
+        prefs.edit().putString("audioCodec", choice.id).apply()
+        applyAudioCodec()
+    }
+    private fun applyAudioCodec() {
+        val ok = audio.setCodec(audioCodec)
+        audioCodecNotice = if (ok) null else "Opus no esta disponible en este equipo: se envia PCM."
+    }
+    fun updateDataSaver(on: Boolean) {
+        dataSaver = on
+        prefs.edit().putBoolean("dataSaver", on).apply()
+        applyDataSaver()
+    }
+    private fun applyDataSaver() {
+        audio.dataSaverEnabled = dataSaver && !walkieMode
+        if (!dataSaver) { deepListening = false; pathSelector.deepListen = false }
+    }
+    private fun refreshDeepListen() {
+        val deep = dataSaver && !walkieMode && listenMode.isDeep
+        pathSelector.deepListen = deep
+        if (deepListening != deep) {
+            uiHandler.post { deepListening = deep }
+            if (!deep) lastInternetPresenceAt = 0L   // al salir, la presencia vuelve a 2 s ya
+        }
+    }
 
     /** Modo "Música + intercom automático": mientras nadie habla, se libera el
      *  micrófono para que Spotify/CarPlay suene a todo volumen; al hablar tú o
@@ -175,6 +224,7 @@ class BridgeController(context: Context) {
         if (walkieMode == on) return
         walkieMode = on
         prefs.edit().putBoolean("walkieMode", on).apply()
+        applyDataSaver()   // el walkie sigue como hoy: sin gate de voz
         if (isRunning) {
             if (on) {
                 routeToSpeakerphone(); audio.start(); updateTransmitting(true)
@@ -278,10 +328,6 @@ class BridgeController(context: Context) {
     fun updateMicGain(v: Float) { micGain = v; audio.captureGain = v }
     fun updateSpeakerGain(v: Float) { speakerGain = v; audio.outputGain = v }
     fun updateNoiseGate(v: Float) { noiseGate = v; audio.gateThreshold = v }
-    fun updateOpus(on: Boolean) {
-        opusEnabled = on
-        audio.codec = if (on) runCatching { OpusCodec() }.getOrDefault(PcmCodec()) else PcmCodec()
-    }
 
     // Radar de riders (LED por saltos). altitudeMeters/batteryPercent llegan
     // solo en latidos de Modo Rescate (null si el otro no los envía).
@@ -397,7 +443,13 @@ class BridgeController(context: Context) {
             override fun run() {
                 if (!isRunning) return
                 tick++
-                sendPresence(toInternet = tick % 2 == 0)
+                refreshDeepListen()
+                // Internet: cada 2 s (cada 8 s en escucha profunda); la local sigue cada 1 s.
+                val interval = if (deepListening) ListenMode.DEEP_INTERNET_PRESENCE_MS else ListenMode.NORMAL_INTERNET_PRESENCE_MS
+                val nowMs = System.currentTimeMillis()
+                val due = nowMs - lastInternetPresenceAt >= interval - 100
+                if (due) lastInternetPresenceAt = nowMs
+                sendPresence(toInternet = due)
                 refreshInternetPathsAndUsage()
                 riderSignals = riderSignals.toList() // refresca para recalcular LED
                 h.postDelayed(this, 1000)
@@ -423,8 +475,16 @@ class BridgeController(context: Context) {
         shared = this
         wire()
         initTTS() // aviso por voz al conectar riders
-        // Opus OFF por defecto (PCM es estable; Opus se activa manual en ambos).
+        // PCM por defecto; el codec de envio se elige en Ajustes (selector persistido).
+        applyAudioCodec()
+        applyDataSaver()
+        audio.onVoiceStateChange = { active ->
+            if (active) { listenMode.noteVoice(); refreshDeepListen() }
+            uiHandler.post { voiceTransmitting = active }
+        }
         audio.onCaptured = { bytes, len ->
+            listenMode.noteVoice()
+            sessionSentRaw.addAndGet(len.toLong())
             val raw = if (bytes.size == len) bytes else bytes.copyOf(len)
             val channeled = if (channelType == com.motobridge.android.net.VoiceChannel.SUBGROUP && activeSubgroupTargets.isNotEmpty()) {
                 // Voz dirigida a un subgrupo de riders elegidos.
@@ -541,6 +601,8 @@ class BridgeController(context: Context) {
             riderAudioStats = rows
             rows.forEach { android.util.Log.i("BridgeController", "Audio por camino: ${it.name} local=${it.local} internet=${it.internet} duplicados=${it.duplicates}") }
         }
+        if (sessionAudioBytesSent != sessionSentRaw.get()) sessionAudioBytesSent = sessionSentRaw.get()
+        if (sessionAudioBytesReceived != sessionReceivedRaw.get()) sessionAudioBytesReceived = sessionReceivedRaw.get()
         val t = internetTransport
         val sent = internetUsageBase.first + (t?.dataSent ?: 0L)
         val received = internetUsageBase.second + (t?.dataReceived ?: 0L)
@@ -724,7 +786,8 @@ class BridgeController(context: Context) {
 
     private fun playChanneled(peerId: String, data: ByteArray, hops: Int = 0) {
         val msg = com.motobridge.android.net.VoiceChannel.unwrap(data)
-        if (msg == null) { audio.playFrom(peerId, data); return }
+        if (msg == null) { sessionReceivedRaw.addAndGet(data.size.toLong()); audio.playFrom(peerId, data); return }
+        if (msg.type != com.motobridge.android.net.VoiceChannel.PRESENCE) sessionReceivedRaw.addAndGet(data.size.toLong())
         if (msg.type == com.motobridge.android.net.VoiceChannel.PRESENCE) {
             // Primera línea = nombre; en Modo Rescate trae ALT=/BAT= extra.
             when (val r = com.motobridge.android.net.PresenceCodec.parse(msg.audio)) {
@@ -911,6 +974,7 @@ class BridgeController(context: Context) {
         }
         remote.start()
         internetUsageBase = Pair(0L, 0L)
+        sessionSentRaw.set(0); sessionReceivedRaw.set(0)
         startPresenceTimer()  // radar: latido de presencia
         if (rescueMode) {     // altímetro + brújula para rescate
             rescueSensors.onUpdate = { riderSignals = riderSignals.toList() }
@@ -955,6 +1019,8 @@ class BridgeController(context: Context) {
      *  música, abre el intercom. */
     private fun noteVoiceActivity() {
         lastVoiceActivity = System.currentTimeMillis()
+        listenMode.noteVoice()   // voz recibida: sale de escucha profunda al instante
+        if (deepListening) refreshDeepListen()
         if (autoMusicMode && audioFocus == AudioFocusState.MUSIC) switchFocus(AudioFocusState.VOICE)
     }
 

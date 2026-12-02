@@ -66,7 +66,7 @@ Offset  Tamaño  Campo         Valor
 - **magic**: siempre `0x4D`. Los paquetes que no empiecen con este byte se descartan.
 - **version**: `0x01` en esta versión del protocolo.
 - **type**: `0x01` = audio. (Reservado para futuros tipos: control, ping, etc.)
-- **payload**: primer byte = códec (`0x00` PCM, `0x01` Opus); el resto son los datos de audio mono a **16 kHz** (PCM Int16 little-endian u Opus).
+- **payload**: primer byte = códec (`0x00` PCM, `0x01` Opus, `0x02` ADPCM IMA); el resto son los datos de audio mono a **16 kHz** (PCM Int16 little-endian, Opus o ADPCM). El receptor decodifica según el byte de CADA paquete, así que cada emisor puede elegir un códec distinto. Un códec desconocido se descarta (nunca se trata como PCM).
 - **Cabecera de malla (9 bytes, opcional):** si la malla está activa, el datagrama lleva antes del payload `originId`(4) + `packetId`(4) + `ttl`(1), big-endian. Un paquete que empieza con el magic de canal `0x56` no la lleva.
 - **Tipos de canal (`VoiceChannel`, 0 a 7):** 0 grupo, 1 privado, 2 alarma, 3 texto, 4 subgrupo, 5 presencia, 6 ack, 7 pickup. Un tipo desconocido lo reproducen las apps viejas como audio crudo (clic): no crear tipos nuevos sin comprobarlo.
 - **Servicio Bonjour:** `_motobridge._udp`.
@@ -85,12 +85,29 @@ Un receptor válido:
 
 | Parámetro | Valor |
 |---|---|
-| Codec | PCM lineal (`0x00`) u Opus (`0x01`), indicado por el primer byte del payload |
+| Codec | PCM lineal (`0x00`), Opus (`0x01`) o ADPCM IMA (`0x02`), indicado por el primer byte del payload |
 | Profundidad | 16 bits con signo (Int16) |
 | Endianness | Little-endian |
 | Canales | 1 (mono) |
 | Sample rate | 16000 Hz |
 
+### Códec 0x02: ADPCM IMA (4 bits por muestra)
+Implementación propia (sin códecs del sistema), idéntica en iOS, Android y Mac. Cada trama de 20 ms (320 muestras Int16) es autocontenida: lleva su predictor e índice iniciales, así que perder o reordenar tramas no afecta a las demás.
+```
+Offset  Tamaño  Campo
+0       2       predictor inicial = muestra[0], Int16 little-endian (sin cuantizar)
+2       1       índice inicial de paso, 0..88
+3       1       reservado 0x00 (el decodificador lo ignora)
+4..163  160     nibbles de muestra[1]..muestra[319] + 1 nibble de relleno 0; nibble bajo primero
+```
+- Trama de 164 B; con el byte de códec, 165 B (PCM: 641 B). Muestras de salida = `2 * (len(trama) - 4)`. El decodificador rechaza `len < 5`, `len > 2004` e índice > 88.
+- Nibble: bit 3 = signo, bits 2..0 = magnitud. Tabla IMA estándar de 89 pasos y ajuste `[-1,-1,-1,-1,2,4,6,8]`, aritmética entera, predictor saturado a Int16 e índice a 0..88. Codificación por muestra: `step=T[i]; diff=s-p; sign=diff<0 ? 8 : 0; diff=|diff|; vp=step>>3; si diff>=step {c|=4; diff-=step; vp+=step}; step>>=1; si diff>=step {c|=2; diff-=step; vp+=step}; step>>=1; si diff>=step {c|=1; vp+=step}; p=clamp(p∓vp); i=clamp(i+IX[c&7])`.
+- Índice inicial (solo lo calcula el codificador): `avg = (Σ|s[k]-s[k-1]|, k=1..n-1) / (n-1)` con división entera; índice = menor `i` con `T[i] >= avg` (88 si ninguno).
+- Vectores de prueba (iguales en `CodecTests.swift` y `AdpcmCodecTest.kt`; generador `.agents/tasks/codec-adpcm/adpcm_ref.py`): `[0,100,-100,1000,-1000,32767,-32768,0]` → `000053008080f703`; 320 ceros → 164 bytes `00`; `s[k]=((k*997)%8001)-4000` (k=0..319) → 164 B que empiezan por `60f03a0012233224df10` y con sha256 `442f9607…0b2c`.
+- **Compatibilidad:** las apps anteriores a este cambio no entienden `0x02`: iOS/Android lo reproducen como ruido (tratan todo byte distinto de `0x01` como PCM) y la Mac anterior lo ignora. No usar ADPCM hasta que todos los dispositivos del grupo estén actualizados. Las apps nuevas descartan los códecs desconocidos. El formato de los demás tipos de paquete no cambia.
+- **Selector:** Ajustes → "Sin comprimir (PCM)" (por defecto), "Opus", "ADPCM". Es el códec con el que ENVÍA cada dispositivo.
+### Ahorro de datos (no cambia el formato)
+Con "Ahorro de datos: solo enviar cuando hablas" (activado por defecto) un dispositivo en manos libres envía audio solo con voz detectada (VAD por energía, umbral adaptativo al ruido de fondo, pre-roll de 200 ms y hangover de 800 ms). En silencio solo salen presencia y keepalive; los receptores viejos simplemente reciben menos paquetes. Tras 5 min sin voz de nadie ("escucha profunda") la presencia por internet pasa de cada 2 s a cada 8 s, y el selector cerca/internet usa 30 s de caducidad de miembros (en vez de 10 s) mientras dure; la presencia local no cambia. Al oír o enviar voz se vuelve al instante a 2 s y 10 s.
 > Nota: versiones anteriores de este documento decían 8 kHz; el código usa 16 kHz. Todo cambio de formato futuro se anuncia por capacidad (`CAP`, abajo).
 
 ### Android — captura y reproducción

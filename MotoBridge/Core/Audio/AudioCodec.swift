@@ -20,6 +20,7 @@ protocol AudioCodec: AnyObject {
 enum AudioCodecId: UInt8 {
     case pcm = 0x00
     case opus = 0x01
+    case adpcm = 0x02
 }
 
 /// Códec passthrough: no comprime, envía el PCM tal cual. Es el que se usa por
@@ -29,4 +30,29 @@ final class PCMCodec: AudioCodec {
     let codecId: UInt8 = AudioCodecId.pcm.rawValue
     func encode(_ pcm: Data) -> Data? { pcm }
     func decode(_ bytes: Data) -> Data? { bytes }
+}
+
+/// Selector de códec de envío (Ajustes). Se persiste con `rawValue`. El receptor decodifica
+/// según el byte de cada paquete, así que cada emisor puede elegir uno distinto.
+enum AudioCodecChoice: String, CaseIterable {
+    case pcm, opus, adpcm
+    var label: String {
+        switch self {
+        case .pcm: return "Sin comprimir (PCM)"
+        case .opus: return "Opus"
+        case .adpcm: return "ADPCM"
+        }
+    }
+    /// Crea el códec. Si Opus no se puede inicializar se usa PCM (el selector sigue mostrando la elección).
+    func make() -> AudioCodec {
+        switch self {
+        case .pcm: return PCMCodec()
+        case .adpcm: return AdpcmCodec()
+        case .opus:
+            let c = OpusCodec()
+            if c.isReady { return c }
+            Logger.shared.warning(.audioSession, "Opus no disponible: se envía PCM")
+            return PCMCodec()
+        }
+    }
 }

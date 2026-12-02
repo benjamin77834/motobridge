@@ -49,6 +49,7 @@ struct RelayView: View {
             }
 
             nameCard
+            audioCard
             internetCard
             DisclosureGroup(HotspotGuideContent.entryTitle) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -243,6 +244,7 @@ struct RelayView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .onChange(of: pushToTalk) { _, _ in
+                relay.setPushToTalkMode(pushToTalk)
                 // Al cambiar de modo, cerrar el micrófono por seguridad.
                 relay.setTalking(false)
             }
@@ -283,13 +285,35 @@ struct RelayView: View {
         }
     }
 
+    // Códec de envío y ahorro de datos.
+    private var audioCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Códec de audio", selection: $relay.audioCodec) {
+                ForEach(AudioCodecChoice.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Text("Códec con el que ENVÍAS; recibes los tres. Las apps anteriores a ADPCM no lo entienden.")
+                .font(.caption2).foregroundStyle(.secondary)
+            Toggle("Ahorro de datos: solo enviar cuando hablas", isOn: $relay.dataSaver)
+                .font(.subheadline.weight(.semibold))
+            Text("Solo en manos libres; con «Mantener para hablar» el micrófono ya solo envía al pulsar.")
+                .font(.caption2).foregroundStyle(.secondary)
+            HStack {
+                Text(relay.deepListening ? "Escucha profunda" : (relay.voiceTransmitting ? "Transmitiendo voz" : "En escucha"))
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Text("Enviado \(Self.bytes(relay.sessionAudioBytesSent)) · Recibido \(Self.bytes(relay.sessionAudioBytesReceived))")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
     // Conexión por internet (relay): apagada por defecto. Cerca = red local, lejos = internet.
     private var internetCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle("Conectar por internet", isOn: $relay.internetEnabled)
                 .font(.subheadline.weight(.semibold))
             if relay.internetEnabled {
-                TextField("Servidor (host:puerto)", text: $relay.internetServer)
+                TextField("monogateway.monkeyfon.com:47800", text: $relay.internetServer)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
                 SecureField("Código de grupo", text: $relay.internetGroupCode)

@@ -580,7 +580,8 @@ private fun SettingsControls(controller: BridgeController) {
             }
             OutlinedTextField(
                 value = controller.internetServer, onValueChange = { controller.updateInternetServer(it) },
-                label = { Text("Servidor (host:puerto)") }, singleLine = true,
+                label = { Text("Servidor (host:puerto)") },
+                placeholder = { Text("monogateway.monkeyfon.com:47800") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -625,9 +626,33 @@ private fun SettingsControls(controller: BridgeController) {
             Text("Filtro de ruido / música: ${(controller.noiseGate * 1000).toInt()}", fontSize = 13.sp)
             Slider(value = controller.noiseGate, onValueChange = { controller.updateNoiseGate(it) },
                    valueRange = 0f..0.08f, steps = 15)
+            Text("Codec de audio (el que ENVIAS)", fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                com.motobridge.android.audio.AudioCodecChoice.values().forEach { c ->
+                    FilterChip(
+                        selected = controller.audioCodec == c,
+                        onClick = { controller.updateAudioCodec(c) },
+                        label = { Text(c.label, fontSize = 11.sp) }
+                    )
+                }
+            }
+            Text("Cada paquete lleva su codec y recibes los tres. PCM: maxima compatibilidad. Opus: ~10x menos datos. " +
+                 "ADPCM: 4x menos datos; las apps anteriores a esta version no lo entienden.",
+                 fontSize = 11.sp, color = Color.Gray)
+            controller.audioCodecNotice?.let { Text(it, fontSize = 11.sp, color = Color(0xFFFF7A1A)) }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Compresión Opus", Modifier.weight(1f))
-                Switch(checked = controller.opusEnabled, onCheckedChange = { controller.updateOpus(it) })
+                Text("Ahorro de datos: solo enviar cuando hablas", Modifier.weight(1f))
+                Switch(checked = controller.dataSaver, onCheckedChange = { controller.updateDataSaver(it) })
+            }
+            Text("Sin voz no se envia audio (sigues conectado y escuchando). No aplica en modo walkie.",
+                 fontSize = 11.sp, color = Color.Gray)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (controller.deepListening) "Escucha profunda"
+                    else if (controller.voiceTransmitting) "Transmitiendo voz" else "En escucha",
+                    fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("Enviado ${formatBytes(controller.sessionAudioBytesSent)} · Recibido ${formatBytes(controller.sessionAudioBytesReceived)}",
+                     fontSize = 11.sp, color = Color.Gray)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Calidad: ${controller.detectedQuality}", fontSize = 12.sp,

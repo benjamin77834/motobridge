@@ -3,6 +3,11 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Sin publicar]
+### Códecs, ADPCM y ahorro de datos
+- Nuevo códec **ADPCM IMA** (`0x02`, 164 B por trama de 20 ms frente a 640 B de PCM) en iOS, Android y Mac, con tramas autocontenidas. Selector de códec en Ajustes (Sin comprimir / Opus / ADPCM, persistido, PCM por defecto) que sustituye al interruptor de Opus. Las apps anteriores no entienden `0x02` (PROTOCOL.md).
+- Correcciones de "con Opus luego no se oye": la Mac ya decodifica Opus (antes descartaba todo paquete no PCM); Android ya no envía PCM marcado como Opus, configura el decodificador Opus con OpusHead y descarta la salida de configuración del codificador; un decodificador Opus por emisor (antes uno compartido sin candado entre emisores y caminos); la elección de códec se guarda al cerrar la app; un byte de códec desconocido se descarta en vez de reproducirse como PCM.
+- **Ahorro de datos** (activado por defecto): detección de voz con pre-roll de 200 ms y hangover de 800 ms; sin voz no se envía audio por ningún camino (la app sigue conectada y recibiendo). Escucha profunda tras 5 min sin voz: presencia por internet cada 8 s. Indicador "transmitiendo / en escucha / escucha profunda" y bytes de audio enviados/recibidos en Ajustes. No aplica en walkie ni con "Mantener para hablar" en la Mac.
+- El campo "servidor" de "Conectar por internet" acepta nombre de dominio (`monogateway.monkeyfon.com:47800` como sugerencia), resuelto por DNS en cada conexión y reconexión.
 ### Internet (prueba, solo iOS)
 - Nuevo transporte `InternetTransport` hacia un relay UDP propio (`docs/INTERNET_RELAY.md`). Ajustes: "Conectar por internet" (apagado por defecto), servidor `host:puerto` y código de grupo; estado y latencia en pantalla; reconexión automática al cambiar WiFi/datos.
 - Corre en paralelo con la red local. Sin voz duplicada: si un rider se oye por la red local (presencia ≤ 3 s) se descarta su audio de internet (regla R).

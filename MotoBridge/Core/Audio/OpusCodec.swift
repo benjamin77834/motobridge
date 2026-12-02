@@ -16,6 +16,10 @@ final class OpusCodec: AudioCodec {
     private var encoder: Opus.Encoder?
     private var decoder: Opus.Decoder?
     private let log = Logger.shared
+    /// opus_encode/opus_decode tienen estado y no admiten llamadas concurrentes.
+    private let lock = NSLock()
+    /// true si el codificador y el decodificador se crearon.
+    var isReady: Bool { encoder != nil && decoder != nil }
 
     /// frameSize: muestras por paquete (20 ms). A 16 kHz = 320.
     private let frameSize: AVAudioFrameCount
@@ -39,6 +43,7 @@ final class OpusCodec: AudioCodec {
     }
 
     func encode(_ pcm: Data) -> Data? {
+        lock.lock(); defer { lock.unlock() }
         guard let encoder,
               let inBuffer = Self.buffer(from: pcm, format: format) else { return nil }
         do {
@@ -55,6 +60,7 @@ final class OpusCodec: AudioCodec {
     }
 
     func decode(_ bytes: Data) -> Data? {
+        lock.lock(); defer { lock.unlock() }
         guard let decoder else { return nil }
         // Guardas defensivas: un paquete Opus válido no está vacío ni es enorme.
         // Datos fuera de rango pueden hacer crashear a opus_decode (C), así que

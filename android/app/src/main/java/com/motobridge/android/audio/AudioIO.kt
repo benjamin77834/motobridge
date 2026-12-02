@@ -36,10 +36,47 @@ class AudioIO {
 
     /** Push-to-talk: solo se envía si está en true. */
     @Volatile var isTransmitting: Boolean = false
-
-    /** Códec de envío. PCM por defecto; Opus si el dispositivo lo soporta. */
+        set(v) { field = v; if (!v) { voiceGate.reset(); publishVoiceState(false) } }
+    /** Codec de envio. PCM por defecto; si el elegido no se puede crear se usa PCM (ver `setCodec`). */
     @Volatile var codec: AudioCodec = PcmCodec()
-    private val opusDecoder: AudioCodec? by lazy { runCatching { OpusCodec() }.getOrNull() }
+    /** Ahorro de datos: solo se envia con voz detectada (pre-roll 200 ms, hangover 800 ms). */
+    @Volatile var dataSaverEnabled: Boolean = true
+    val voiceGate = VoiceActivityGate()
+    /** true al detectar voz propia, false al acabar el hangover (hilo de captura). */
+    var onVoiceStateChange: ((Boolean) -> Unit)? = null
+    private var lastVoiceState = false
+    private fun publishVoiceState(active: Boolean) {
+        if (active == lastVoiceState) return
+        lastVoiceState = active
+        onVoiceStateChange?.invoke(active)
+    }
+    /** Aplica el codec elegido. Devuelve false si cayo a PCM (p. ej. Opus sin soporte en este equipo). */
+    fun setCodec(choice: AudioCodecChoice): Boolean {
+        val old = codec
+        var ok = true
+        codec = when (choice) {
+            AudioCodecChoice.PCM -> PcmCodec()
+            AudioCodecChoice.ADPCM -> AdpcmCodec()
+            AudioCodecChoice.OPUS -> runCatching { OpusCodec() }.getOrElse {
+                Log.w(TAG, "Opus no disponible, se envia PCM: ${it.message}"); ok = false; PcmCodec()
+            }
+        }
+        (old as? OpusCodec)?.release()
+        return ok
+    }
+    /** Un decodificador Opus por emisor (el estado del decodificador no se comparte entre emisores). */
+    private val opusDecoders = java.util.concurrent.ConcurrentHashMap<String, OpusCodec>()
+    private val opusUnavailable = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val adpcmDecoder = AdpcmCodec()
+    private fun opusDecoderFor(peerId: String): OpusCodec? {
+        opusDecoders[peerId]?.let { return it }
+        if (opusUnavailable.get()) return null
+        if (opusDecoders.size >= 8) opusDecoders.keys.firstOrNull()?.let { opusDecoders.remove(it)?.release() }
+        val c = runCatching { OpusCodec() }.getOrElse {
+            Log.w(TAG, "decodificador Opus no disponible: ${it.message}"); opusUnavailable.set(true); return null
+        }
+        return opusDecoders.putIfAbsent(peerId, c) ?: c
+    }
 
     private var record: AudioRecord? = null
     private var track: AudioTrack? = null
@@ -172,13 +209,18 @@ class AudioIO {
             pcm[i * 2] = (v and 0xFF).toByte()
             pcm[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
         }
-        val payload = codec.encode(pcm)
-        val packet = ByteArray(payload.size + 1)
-        packet[0] = codec.codecId
-        System.arraycopy(payload, 0, packet, 1, payload.size)
-        onCaptured?.invoke(packet, packet.size)
+        // Ahorro de datos: sin voz (ni pre-roll/hangover) no sale nada. Desactivado = como antes.
+        val toSend = if (dataSaverEnabled) voiceGate.process(pcm) else listOf(pcm)
+        if (dataSaverEnabled) publishVoiceState(voiceGate.isActive)
+        val c = codec
+        for (f in toSend) {
+            val payload = c.encode(f) ?: continue   // fallo: se descarta (nunca PCM marcado con otro codec)
+            val packet = ByteArray(payload.size + 1)
+            packet[0] = c.codecId
+            System.arraycopy(payload, 0, packet, 1, payload.size)
+            onCaptured?.invoke(packet, packet.size)
+        }
     }
-
     fun stop() {
         if (!running) return
         running = false
@@ -187,6 +229,8 @@ class AudioIO {
         mixThread?.join(300)
         mixThread = null
         peerQueues.clear()
+        opusDecoders.values.forEach { it.release() }; opusDecoders.clear()
+        voiceGate.reset(); publishVoiceState(false)
         try { record?.stop() } catch (_: Exception) {}
         record?.release(); record = null
         aec?.release(); aec = null
@@ -209,25 +253,19 @@ class AudioIO {
         if (packet.size <= 1) return
         val codecByte = packet[0]
         val payload = packet.copyOfRange(1, packet.size)
-        val bytes: ByteArray = if (codecByte == CodecId.OPUS) {
-            opusDecoder?.decode(payload) ?: return  // sin Opus, no reproducir basura
-        } else {
-            payload
+        // Se decodifica segun el byte de CADA paquete. Codec desconocido o danado: se descarta (nunca como PCM).
+        val bytes: ByteArray = when (codecByte) {
+            CodecId.PCM -> if (payload.size % 2 == 0) payload else return
+            CodecId.ADPCM -> adpcmDecoder.decode(payload) ?: return
+            CodecId.OPUS -> opusDecoderFor(peerId)?.decode(payload) ?: return
+            else -> return
         }
-        val n = bytes.size / 2
-        if (n == 0) return
+        if (bytes.size < 2) return
         val q = peerQueues.getOrPut(peerId) { java.util.concurrent.ConcurrentLinkedQueue() }
-        // Limitar la cola para MINIMIZAR latencia: máx ~3 bloques (60 ms). Si
-        // crece más, descartar lo viejo (preferimos audio reciente a bajo retardo).
-        val maxQueue = mixBlock * 3
-        while (q.size > maxQueue) q.poll()
-        for (i in 0 until n) {
-            val lo = bytes[i * 2].toInt() and 0xFF
-            val hi = bytes[i * 2 + 1].toInt()
-            q.add(((hi shl 8) or lo).toShort())
-        }
+        // La rafaga de pre-roll del VAD (hasta 11 tramas seguidas) debe entrar entera:
+        // el tope es MAX_QUEUE_BLOCKS y solo se descarta lo viejo si lo supera.
+        enqueuePcm(q, bytes)
     }
-
     /** Compatibilidad: un solo stream sin identificar. */
     fun play(bytes: ByteArray) = playFrom("default", bytes)
 

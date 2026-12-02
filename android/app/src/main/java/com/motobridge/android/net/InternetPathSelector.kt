@@ -18,6 +18,8 @@ class InternetPathSelector(private val clock: () -> Long = System::currentTimeMi
         const val RULE_R_WINDOW_MS = 3000L
         const val TO_LOCAL_AFTER_MS = 10000L
         const val MEMBER_TTL_MS = 10000L
+        /** En escucha profunda la presencia por internet llega cada 8 s: la caducidad de miembros sube a 30 s. */
+        const val DEEP_MEMBER_TTL_MS = 30000L
         const val MAX_ORIGINS = 32
         /** Un rider "cerca" solo corta internet si de él llegó audio local en ≤ este tiempo. */
         const val AUDIO_CONFIRM_TTL_MS = 30000L
@@ -35,6 +37,8 @@ class InternetPathSelector(private val clock: () -> Long = System::currentTimeMi
         var path = Path.INTERNET
     }
     private val entries = HashMap<Int, Entry>()
+    /** true en escucha profunda: usa DEEP_MEMBER_TTL_MS en vez de MEMBER_TTL_MS. */
+    @Volatile var deepListen = false
 
     @Synchronized
     fun noteLocal(origin: Int) {
@@ -127,7 +131,7 @@ class InternetPathSelector(private val clock: () -> Long = System::currentTimeMi
     }
 
     private fun memberIds(now: Long): List<Int> =
-        entries.filter { (_, e) -> e.lastInternet?.let { now - it <= MEMBER_TTL_MS } == true }.keys.toList()
+        entries.filter { (_, e) -> e.lastInternet?.let { now - it <= (if (deepListen) DEEP_MEMBER_TTL_MS else MEMBER_TTL_MS) } == true }.keys.toList()
 
     private fun evaluate(origin: Int): Path {
         val e = entries[origin] ?: return Path.INTERNET

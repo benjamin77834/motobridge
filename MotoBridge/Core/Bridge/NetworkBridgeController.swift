@@ -219,12 +219,48 @@ final class NetworkBridgeController: ObservableObject {
         }
     }
 
-    /// Compresión Opus. DESACTIVADO por defecto (PCM es el modo más simple). El
-    /// receptor decodifica PCM y Opus según el primer byte del paquete, así que
-    /// un desajuste entre dispositivos no rompe el audio. Si el codificador
-    /// falla, el bloque se descarta (no se envía PCM marcado como Opus).
-    @Published var opusEnabled: Bool = false {
-        didSet { audioIO.opusEnabled = opusEnabled }
+    /// Códec del audio que ENVÍO (PCM por defecto, persistido). El receptor decodifica según el primer byte
+    /// de cada paquete (0x00 PCM, 0x01 Opus, 0x02 ADPCM), así que cada emisor puede elegir distinto.
+    /// Si el codificador falla, el bloque se descarta (no se envía PCM marcado con otro códec).
+    /// Las apps anteriores a ADPCM no entienden 0x02 (PROTOCOL.md).
+    @Published var audioCodec: AudioCodecChoice =
+        AudioCodecChoice(rawValue: UserDefaults.standard.string(forKey: "audioCodec") ?? "") ?? .pcm {
+        didSet {
+            UserDefaults.standard.set(audioCodec.rawValue, forKey: "audioCodec")
+            audioIO.codecChoice = audioCodec
+        }
+    }
+    /// Ahorro de datos: solo enviar audio cuando hablas (VAD con pre-roll 200 ms y hangover 800 ms). Activado por
+    /// defecto. No aplica en modo walkie. Siempre sigue conectado y recibiendo (modo escucha).
+    @Published var dataSaver: Bool = (UserDefaults.standard.object(forKey: "dataSaver") as? Bool) ?? true {
+        didSet {
+            UserDefaults.standard.set(dataSaver, forKey: "dataSaver")
+            applyDataSaver()
+        }
+    }
+    /// true mientras mi voz se está enviando (voz detectada + hangover). Con el ahorro apagado: mic abierto.
+    @Published private(set) var voiceTransmitting = false
+    /// "Escucha profunda": 5 min sin voz de nadie (presencia por internet cada 8 s).
+    @Published private(set) var deepListening = false
+    /// Audio enviado/recibido en esta sesión (bytes de aplicación, sin cabeceras IP/UDP; sin presencia).
+    @Published private(set) var sessionAudioBytesSent: Int = 0
+    @Published private(set) var sessionAudioBytesReceived: Int = 0
+    private let sessionBytesLock = NSLock()
+    private var sessionSentRaw = 0, sessionReceivedRaw = 0
+    private let listenMode = ListenMode()
+    private var lastInternetPresenceAt = Date.distantPast
+    private func applyDataSaver() {
+        audioIO.dataSaverEnabled = dataSaver && !walkieMode
+        if !dataSaver { deepListening = false; pathSelector.deepListen = false }
+    }
+    /// Recalcula escucha profunda (solo con el ahorro activo) y la aplica al selector de camino.
+    private func refreshDeepListen() {
+        let deep = dataSaver && !walkieMode && listenMode.isDeep
+        pathSelector.deepListen = deep
+        if deepListening != deep {
+            DispatchQueue.main.async { self.deepListening = deep }
+            if !deep { lastInternetPresenceAt = .distantPast }   // al salir, la presencia vuelve a 2 s ya
+        }
     }
 
     /// Al conectar un rider, abrir el micrófono automáticamente (modo intercom).
@@ -423,6 +459,9 @@ final class NetworkBridgeController: ObservableObject {
                 log.info(.bridge, "Audio por camino: \(r.name) local=\(r.local) internet=\(r.internet) duplicados=\(r.duplicates)")
             }
         }
+        sessionBytesLock.lock(); let sAudio = sessionSentRaw, rAudio = sessionReceivedRaw; sessionBytesLock.unlock()
+        if sessionAudioBytesSent != sAudio { sessionAudioBytesSent = sAudio }
+        if sessionAudioBytesReceived != rAudio { sessionAudioBytesReceived = rAudio }
         let u = internetTransport?.dataUsage ?? (0, 0)
         let sent = internetUsageBase.sent + u.0, received = internetUsageBase.received + u.1
         if internetBytesSent != sent { internetBytesSent = sent }
@@ -596,6 +635,7 @@ final class NetworkBridgeController: ObservableObject {
         guard walkieMode != on else { return }
         walkieMode = on
         UserDefaults.standard.set(on, forKey: "walkieMode")
+        applyDataSaver()   // el walkie sigue como hoy: sin gate de voz
         log.info(.audioRoute, "Modo walkie-talkie: \(on ? "ON" : "OFF")")
         guard isRunning else { return }
         if on {
@@ -866,6 +906,8 @@ final class NetworkBridgeController: ObservableObject {
                 channeled = VoiceChannel.wrap(data, type: self.channelType, targetId: target)
             }
             let toSend = self.meshEnabled ? self.mesh.wrapOutgoing(channeled) : channeled
+            self.listenMode.noteVoice()
+            self.sessionBytesLock.lock(); self.sessionSentRaw += toSend.count; self.sessionBytesLock.unlock()
             self.transport.sendAudio(toSend)
             // En modo puente, mi voz también sale por el otro transporte (Android).
             self.gatewayTransport?.sendAudio(toSend)
@@ -920,7 +962,13 @@ final class NetworkBridgeController: ObservableObject {
         // Aplicar calidad por defecto (Opus) y pedir permiso de notificaciones.
         // Se omite la petición al capturar screenshots para las tiendas (evita
         // que el diálogo del sistema tape la pantalla).
-        audioIO.opusEnabled = opusEnabled
+        audioIO.codecChoice = audioCodec
+        audioIO.onVoiceStateChange = { [weak self] active in
+            guard let self else { return }
+            if active { self.listenMode.noteVoice(); self.refreshDeepListen() }
+            DispatchQueue.main.async { self.voiceTransmitting = active }
+        }
+        applyDataSaver()
         let skipPrompts = ProcessInfo.processInfo.environment["MB_SCREENSHOTS"] != nil
             || CommandLine.arguments.contains("-MBScreenshots")
         if !skipPrompts {
@@ -1198,7 +1246,13 @@ final class NetworkBridgeController: ObservableObject {
         let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self, self.isRunning else { return }
             self.presenceTick += 1
-            self.sendPresence(toInternet: self.presenceTick % 2 == 0)
+            self.refreshDeepListen()
+            // Internet: cada 2 s (cada 8 s en escucha profunda); la local sigue cada 1 s. Si el selector de camino
+            // pierde a un miembro entre latidos, el roster del relay hace que el audio salga igual (shouldSendInternet).
+            let interval = self.deepListening ? ListenMode.deepInternetPresenceInterval : ListenMode.normalInternetPresenceInterval
+            let due = Date().timeIntervalSince(self.lastInternetPresenceAt) >= interval - 0.1
+            if due { self.lastInternetPresenceAt = Date() }
+            self.sendPresence(toInternet: due)
             // Refrescar la vista (para que los LED cambien a rojo al expirar).
             DispatchQueue.main.async {
                 self.refreshInternetPathsAndUsage()
@@ -1552,6 +1606,9 @@ final class NetworkBridgeController: ObservableObject {
             audioIO.playReceivedAudio(data, from: neighborId)
             return
         }
+        if msg.type != .presence {
+            sessionBytesLock.lock(); sessionReceivedRaw += data.count; sessionBytesLock.unlock()
+        }
         switch msg.type {
         case .presence:
             // Latido de otro rider para el radar. Primera línea = nombre; en
@@ -1717,6 +1774,7 @@ final class NetworkBridgeController: ObservableObject {
         transport.start()
         gatewayTransport?.start()   // modo puente: también el lado Android/WiFi
         internetUsageBase = (0, 0)
+        sessionBytesLock.lock(); sessionSentRaw = 0; sessionReceivedRaw = 0; sessionBytesLock.unlock()
         internetTransport?.resetDataUsage()
         internetTransport?.start()
         refreshInternetStatus()
@@ -2180,6 +2238,8 @@ final class NetworkBridgeController: ObservableObject {
     /// en música, cambia a modo voz. El temporizador se encarga de volver.
     private func noteVoiceActivity() {
         lastVoiceActivity = Date()
+        listenMode.noteVoice()   // voz recibida: sale de escucha profunda al instante
+        if deepListening { refreshDeepListen() }
         if autoMusicMode, audioFocus == .music {
             switchFocus(to: .voice)
         }

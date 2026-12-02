@@ -31,10 +31,17 @@ final class AudioIO {
         set { voiceEnhancer.gateThreshold = newValue }
     }
 
-    /// Activa/desactiva compresión Opus para el audio enviado.
-    var opusEnabled: Bool = false {
-        didSet { codec = opusEnabled ? OpusCodec() : PCMCodec() }
+    /// Códec del audio enviado (selector de Ajustes). PCM por defecto; el receptor decodifica por el byte de cada paquete.
+    var codecChoice: AudioCodecChoice = .pcm {
+        didSet { codec = codecChoice.make() }
     }
+    /// Ahorro de datos: con voz detectada se envía; en silencio no sale audio (ver VoiceActivityGate).
+    var dataSaverEnabled: Bool = true
+    /// Detector de voz; se aplica por trama de 20 ms tras el realce y antes de codificar.
+    let voiceGate = VoiceActivityGate()
+    /// Cambia a true al detectar voz propia y a false al terminar el hangover (puede llamarse en el hilo de captura).
+    var onVoiceStateChange: ((Bool) -> Void)?
+    private var lastVoiceState = false
 
     private let engine = AVAudioEngine()
 
@@ -51,7 +58,16 @@ final class AudioIO {
     var onCapturedAudio: ((Data) -> Void)?
 
     /// Cuando es false, se captura pero NO se emite (push-to-talk soltado).
-    var isTransmitting: Bool = false
+    var isTransmitting: Bool = false {
+        didSet {
+            if !isTransmitting { voiceGate.reset(); publishVoiceState(false) }
+        }
+    }
+    private func publishVoiceState(_ active: Bool) {
+        guard active != lastVoiceState else { return }
+        lastVoiceState = active
+        onVoiceStateChange?(active)
+    }
 
     /// Ganancia digital de captura (multiplicador). 1.0 = sin cambio.
     /// Se aplica con protección anti-clipping. Rango útil ~1.0–6.0.
@@ -151,6 +167,7 @@ final class AudioIO {
     func stop() {
         guard isRunning else { return }
         engine.inputNode.removeTap(onBus: 0)
+        receiveDecoder.reset()
         resetPendingBuffers()   // antes de parar el player: sus avisos de buffers pendientes ya no cuentan
         engine.stop()
         captureConverter = nil
@@ -226,11 +243,16 @@ final class AudioIO {
             // tramas fijas de 20 ms para que cada datagrama quepa en el relay de internet (≤ 1180 B)
             // y Opus (máx. 60 ms por trama) pueda codificar. Es el mismo tamaño que manda Android.
             for frame in Self.splitFrames(pending: &captureRemainder, new: data) {
-                // Codificar (Opus o PCM) y anteponer 1 byte de códec.
-                guard let payload = codec.encode(frame) else { continue }
-                var packet = Data([codec.codecId])
-                packet.append(payload)
-                onCapturedAudio?(packet)
+                // Ahorro de datos: sin voz (ni pre-roll/hangover) no sale nada. Desactivado = como antes.
+                let toSend = dataSaverEnabled ? voiceGate.process(frame) : [frame]
+                if dataSaverEnabled { publishVoiceState(voiceGate.isActive) }
+                for f in toSend {
+                    // Codificar (PCM/Opus/ADPCM) y anteponer 1 byte de códec.
+                    guard let payload = codec.encode(f) else { continue }
+                    var packet = Data([codec.codecId])
+                    packet.append(payload)
+                    onCapturedAudio?(packet)
+                }
             }
         }
     }
@@ -251,9 +273,10 @@ final class AudioIO {
 
     private let voiceEnhancer = VoiceEnhancer()
 
-    /// Códec de audio (PCM por defecto; Opus si se activa). Ver AudioCodec.
-    var codec: AudioCodec = PCMCodec()
-    private let opusDecoder = OpusCodec()  // para decodificar paquetes Opus entrantes
+    /// Códec de audio de envío (ver `codecChoice`).
+    private(set) var codec: AudioCodec = PCMCodec()
+    /// Decodifica por el byte de códec de cada paquete (un decodificador Opus por emisor).
+    private let receiveDecoder = ReceiveDecoder()
 
     /// Un emisor remoto: su propio jitter buffer (ver PlaybackJitterGate: colchón de 60–120 ms que sube
     /// con cada hueco, arranque diferido tras un hueco, descarte de lo MÁS VIEJO si se acumula > 400 ms),
@@ -388,15 +411,8 @@ final class AudioIO {
         let src = sourceLocked(source)
         src?.lastUsedMs = Self.nowMs()
         pendingLock.unlock()
-        // Leer cabecera de códec y decodificar el payload.
-        let codecByte = packet[packet.startIndex]
-        let payload = packet.subdata(in: (packet.startIndex + 1)..<packet.endIndex)
-        let pcm: Data?
-        if codecByte == AudioCodecId.opus.rawValue {
-            pcm = opusDecoder.decode(payload)
-        } else {
-            pcm = payload
-        }
+        // Leer cabecera de códec y decodificar el payload (códec desconocido o dañado → se descarta).
+        let pcm = receiveDecoder.decode(packet: packet, source: source)
         guard let data = pcm,
               let inBuffer = Self.buffer(from: data, format: networkFormat),
               let src, let converter = src.converter else { return }

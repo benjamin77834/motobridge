@@ -49,6 +49,8 @@ final class InternetRelayTests: XCTestCase {
     func testEndpointParse() {
         XCTAssertEqual(InternetEndpoint.parse("relay.example.com:47800")?.host, "relay.example.com")
         XCTAssertEqual(InternetEndpoint.parse(" 1.2.3.4:47800 ")?.port, 47800)
+        XCTAssertEqual(InternetEndpoint.parse("monogateway.monkeyfon.com:47800")?.host, "monogateway.monkeyfon.com")
+        XCTAssertEqual(InternetEndpoint.parse("monogateway.monkeyfon.com:47800")?.port, 47800)
         XCTAssertNil(InternetEndpoint.parse("1.2.3.4"))
         XCTAssertNil(InternetEndpoint.parse(":47800"))
         XCTAssertNil(InternetEndpoint.parse("h:0"))

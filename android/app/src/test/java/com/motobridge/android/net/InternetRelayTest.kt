@@ -68,6 +68,8 @@ class InternetRelayTest {
     @Test fun endpointParse() {
         assertEquals("relay.example.com", InternetEndpoint.parse("relay.example.com:47800")?.host)
         assertEquals(47800, InternetEndpoint.parse(" 1.2.3.4:47800 ")?.port)
+        assertEquals("monogateway.monkeyfon.com", InternetEndpoint.parse("monogateway.monkeyfon.com:47800")?.host)
+        assertEquals(47800, InternetEndpoint.parse("monogateway.monkeyfon.com:47800")?.port)
         assertNull(InternetEndpoint.parse("1.2.3.4"))
         assertNull(InternetEndpoint.parse(":47800"))
         assertNull(InternetEndpoint.parse("h:0"))

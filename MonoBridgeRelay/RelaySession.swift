@@ -139,6 +139,46 @@ final class RelaySession: NSObject, ObservableObject {
     }
     private var payloadLogCount = 0
 
+    // MARK: Códec y ahorro de datos
+    /// Códec con el que ENVÍA la Mac (PCM por defecto, persistido). Recibe PCM, Opus y ADPCM según el byte de cada paquete.
+    /// Las apps anteriores a ADPCM no entienden 0x02 (PROTOCOL.md).
+    @Published var audioCodec: AudioCodecChoice =
+        AudioCodecChoice(rawValue: UserDefaults.standard.string(forKey: "relayAudioCodec") ?? "") ?? .pcm {
+        didSet {
+            UserDefaults.standard.set(audioCodec.rawValue, forKey: "relayAudioCodec")
+            audio.codecChoice = audioCodec
+        }
+    }
+    /// Ahorro de datos: solo enviar audio cuando hablas. Activado por defecto.
+    @Published var dataSaver: Bool = (UserDefaults.standard.object(forKey: "relayDataSaver") as? Bool) ?? true {
+        didSet {
+            UserDefaults.standard.set(dataSaver, forKey: "relayDataSaver")
+            applyGateMode()
+            if !dataSaver { deepListening = false; pathSelector.deepListen = false }
+        }
+    }
+    @Published private(set) var voiceTransmitting = false
+    /// Push-to-talk: el micrófono solo se abre al mantener pulsado, así que no se filtra por voz (como hoy).
+    /// El gate solo actúa en manos libres.
+    private var pushToTalkMode = true
+    func setPushToTalkMode(_ on: Bool) { pushToTalkMode = on; applyGateMode() }
+    private func applyGateMode() { audio.dataSaverEnabled = dataSaver && !pushToTalkMode }
+    @Published private(set) var deepListening = false
+    @Published private(set) var sessionAudioBytesSent = 0
+    @Published private(set) var sessionAudioBytesReceived = 0
+    private let sessionBytesLock = NSLock()
+    private var sessionSentRaw = 0, sessionReceivedRaw = 0
+    private let listenMode = ListenMode()
+    private var lastInternetPresenceAt = Date.distantPast
+    private func refreshDeepListen() {
+        let deep = dataSaver && listenMode.isDeep
+        pathSelector.deepListen = deep
+        if deepListening != deep {
+            DispatchQueue.main.async { self.deepListening = deep }
+            if !deep { lastInternetPresenceAt = .distantPast }
+        }
+    }
+
     // MARK: Internet (relay)
     /// "Conectar por internet": apagado por defecto y persistido. Sin cifrado de extremo a extremo.
     @Published var internetEnabled: Bool = (UserDefaults.standard.object(forKey: "relayInternetEnabled") as? Bool) ?? false {
@@ -275,6 +315,9 @@ final class RelaySession: NSObject, ObservableObject {
             }
             if riders[i].path != label { riders[i].path = label }
         }
+        sessionBytesLock.lock(); let sAudio = sessionSentRaw, rAudio = sessionReceivedRaw; sessionBytesLock.unlock()
+        if sessionAudioBytesSent != sAudio { sessionAudioBytesSent = sAudio }
+        if sessionAudioBytesReceived != rAudio { sessionAudioBytesReceived = rAudio }
         let u = internetTransport?.dataUsage ?? (0, 0)
         let sent = internetUsageBase.sent + u.0, received = internetUsageBase.received + u.1
         if internetBytesSent != sent { internetBytesSent = sent }
@@ -516,8 +559,17 @@ final class RelaySession: NSObject, ObservableObject {
         browser.delegate = self
         // El micrófono capturado se envía a los peers como audio de grupo, con
         // el MISMO formato que iOS (VoiceChannel group + PCM), y se relaya.
+        audio.codecChoice = audioCodec
+        applyGateMode()
+        audio.onVoiceStateChange = { [weak self] active in
+            guard let self else { return }
+            if active { self.listenMode.noteVoice(); self.refreshDeepListen() }
+            DispatchQueue.main.async { self.voiceTransmitting = active }
+        }
         audio.onCapturedAudio = { [weak self] packet in
             guard let self else { return }
+            self.listenMode.noteVoice()
+            self.sessionBytesLock.lock(); self.sessionSentRaw += packet.count; self.sessionBytesLock.unlock()
             let channeled = VoiceChannel.wrap(packet, type: .group, targetId: 0)
             let out = self.mesh.wrapOutgoing(channeled)
             let peers = self.session.connectedPeers
@@ -543,6 +595,7 @@ final class RelaySession: NSObject, ObservableObject {
         // pulses "Buscar dispositivos" (ahorra batería, igual que en iPhone).
         if autoConnect { startScan() }
         internetUsageBase = (0, 0)
+        sessionBytesLock.lock(); sessionSentRaw = 0; sessionReceivedRaw = 0; sessionBytesLock.unlock()
         internetTransport?.resetDataUsage()
         internetTransport?.start()
         refreshInternetStatus()
@@ -706,6 +759,7 @@ final class RelaySession: NSObject, ObservableObject {
         let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.presenceTick += 1
+            self.refreshDeepListen()
             self.sendPresence()
             if self.internetEnabled { self.refreshInternetPathsAndUsage() }
         }
@@ -724,12 +778,16 @@ final class RelaySession: NSObject, ObservableObject {
         guard let payload = (localName + "\n" + PresenceCodec.capabilityLines(originId: mesh.localOriginId)).data(using: .utf8) else { return }
         let packet = VoiceChannel.wrap(payload, type: .presence, targetId: 0)
         let internetOn = internetEnabled
+        // Internet: cada 2 s (8 s en escucha profunda); la local no cambia.
+        let interval = deepListening ? ListenMode.deepInternetPresenceInterval : ListenMode.normalInternetPresenceInterval
+        let internetDue = Date().timeIntervalSince(lastInternetPresenceAt) >= interval - 0.1
+        if internetOn, internetDue { lastInternetPresenceAt = Date() }
         if scanning, internetOn || presenceTick % 2 == 0 {
             sendUniversal(packet, keys: nil)
             let peers = session.connectedPeers
             if internetOn, !peers.isEmpty { try? session.send(packet, toPeers: peers, with: .unreliable) }
         }
-        if internetOn, presenceTick % 2 == 0 { sendInternet(packet, alwaysSend: true) }
+        if internetOn, internetDue { sendInternet(packet, alwaysSend: true) }
     }
 
     /// Envía por Universal un paquete propio (sin cabecera de malla, como hace iOS
@@ -987,9 +1045,14 @@ extension RelaySession: MCSessionDelegate {
             audio.play(data, source: neighborId)
             return
         }
+        if msg.type != .presence {
+            sessionBytesLock.lock(); sessionReceivedRaw += data.count; sessionBytesLock.unlock()
+        }
         if payloadLogCount % 50 == 1 { slog.info("payload tipo=\(msg.type.rawValue) audio=\(msg.audio.count)b") }
         // Audio de grupo → reproducir por las bocinas de la Mac.
         if msg.type == .group {
+            listenMode.noteVoice()
+            if deepListening { refreshDeepListen() }
             audio.play(msg.audio, source: neighborId)
             return
         }

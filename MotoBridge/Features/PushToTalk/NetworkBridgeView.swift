@@ -1082,7 +1082,7 @@ struct NetworkBridgeView: View {
                         .font(.subheadline)
                 }
                 .tint(.green)
-                TextField("Servidor (host:puerto)", text: $controller.internetServer)
+                TextField("monogateway.monkeyfon.com:47800", text: $controller.internetServer)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -1180,13 +1180,27 @@ struct NetworkBridgeView: View {
                         .disabled(!controller.activeHeadsetHasProfile)
                 }
             }
-            Toggle(isOn: $controller.opusEnabled) {
-                Text("Compresión Opus (recomendado)")
+            Picker("Códec de audio", selection: $controller.audioCodec) {
+                ForEach(AudioCodecChoice.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Text("Códec con el que ENVÍAS tu voz; cada paquete lleva su códec y recibes todos. PCM: máxima compatibilidad (~256 kbps). Opus: ~10× menos datos. ADPCM: 4× menos datos, sin depender de librerías; las apps anteriores a esta versión no lo entienden (se oye ruido o nada).")
+                .font(.caption2).foregroundStyle(.secondary)
+            Toggle(isOn: $controller.dataSaver) {
+                Text("Ahorro de datos: solo enviar cuando hablas")
                     .font(.subheadline.weight(.semibold))
             }
             .tint(.blue)
-            Text("Comprime la voz ~10×: mejor calidad y menos datos. Ideal para grupo e Internet. Actívalo en todos los dispositivos.")
+            Text("Sin voz no se envía audio (sigues conectado y escuchando). No aplica en modo walkie.")
                 .font(.caption2).foregroundStyle(.secondary)
+            HStack {
+                Label(controller.deepListening ? "Escucha profunda" : (controller.voiceTransmitting ? "Transmitiendo voz" : "En escucha"),
+                      systemImage: controller.voiceTransmitting ? "waveform" : "ear")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Text("Enviado \(Self.formatBytes(controller.sessionAudioBytesSent)) · Recibido \(Self.formatBytes(controller.sessionAudioBytesReceived))")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
 
             Text("Sube la ganancia de micrófono si tu voz llega baja. El volumen de escucha ayuda con salidas bajas (Ray-Ban). Para máximo aislamiento de voz: mientras hablas, abre el Centro de Control → Modo de micrófono → Aislamiento de voz.")
                 .font(.caption).foregroundStyle(.secondary)

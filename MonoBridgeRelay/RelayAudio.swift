@@ -26,7 +26,9 @@ final class RelayAudio {
     /// Se llama con cada bloque capturado, ya en formato de red (1 byte codec + PCM).
     var onCapturedAudio: ((Data) -> Void)?
     /// Si es false, se captura pero NO se emite (micrófono "en silencio").
-    var isTransmitting = false
+    var isTransmitting = false {
+        didSet { if !isTransmitting { voiceGate.reset(); publishVoiceState(false) } }
+    }
 
     /// Un emisor remoto: su propio jitter buffer (mismo PlaybackJitterGate que iOS: colchón de 60–120 ms,
     /// arranque diferido tras un hueco, descarte de lo más viejo si se acumula > 400 ms), su reproductor
@@ -46,7 +48,22 @@ final class RelayAudio {
     private var gateGeneration = 0
     private static func nowMs() -> Int { Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
 
-    private let codec: AudioCodec = PCMCodec()
+    /// Códec de envío (selector de Ajustes). El receptor decodifica por el byte de cada paquete.
+    private var codec: AudioCodec = PCMCodec()
+    var codecChoice: AudioCodecChoice = .pcm {
+        didSet { codec = codecChoice.make() }
+    }
+    private let receiveDecoder = ReceiveDecoder()
+    /// Ahorro de datos: solo se envía con voz detectada (pre-roll 200 ms, hangover 800 ms).
+    var dataSaverEnabled = true
+    let voiceGate = VoiceActivityGate()
+    var onVoiceStateChange: ((Bool) -> Void)?
+    private var lastVoiceState = false
+    private func publishVoiceState(_ active: Bool) {
+        guard active != lastVoiceState else { return }
+        lastVoiceState = active
+        onVoiceStateChange?(active)
+    }
     /// Realce de voz (filtro paso-banda + noise gate), igual que iOS. Limpia el
     /// "gis"/estática del micrófono de la Mac antes de enviar.
     private let voiceEnhancer = VoiceEnhancer()
@@ -103,6 +120,7 @@ final class RelayAudio {
         engine.stop()
         captureConverter = nil
         captureRemainder = Data()
+        receiveDecoder.reset()
         isRunning = false
     }
 
@@ -141,11 +159,15 @@ final class RelayAudio {
         // El tap puede entregar bloques de ~100 ms: se parten en tramas de 20 ms para que
         // quepan en el relay de internet (≤ 1180 B).
         for frame in CaptureFraming.splitFrames(pending: &captureRemainder, new: data) {
-            guard let payload = codec.encode(frame) else { continue }
-            var packet = Data([codec.codecId])
-            packet.append(payload)
-            if capCount % 50 == 2 { alog.info("enviando audio \(packet.count) bytes") }
-            onCapturedAudio?(packet)
+            let toSend = dataSaverEnabled ? voiceGate.process(frame) : [frame]
+            if dataSaverEnabled { publishVoiceState(voiceGate.isActive) }
+            for f in toSend {
+                guard let payload = codec.encode(f) else { continue }
+                var packet = Data([codec.codecId])
+                packet.append(payload)
+                if capCount % 50 == 2 { alog.info("enviando audio \(packet.count) bytes") }
+                onCapturedAudio?(packet)
+            }
         }
     }
     /// Resto de PCM que no completa una trama de 20 ms; se une al siguiente bloque.
@@ -154,8 +176,7 @@ final class RelayAudio {
     // MARK: - Reproducción
 
     private var playCount = 0
-    /// Reproduce un paquete de audio entrante (1 byte codec + PCM). Solo PCM:
-    /// si llega Opus (codec 1) se ignora (la Mac no incluye el decodificador Opus).
+    /// Reproduce un paquete de audio entrante (1 byte de códec + datos: PCM, Opus o ADPCM; otro códec se descarta).
     /// `source` identifica al emisor (vecino de transporte); cada uno tiene su propio jitter buffer.
     func play(_ packet: Data, source: String = "") {
         guard isRunning else { alog.error("play: engine no corriendo"); return }
@@ -165,11 +186,10 @@ final class RelayAudio {
         if playCount % 50 == 1 {
             alog.info("play #\(self.playCount) bytes=\(packet.count) codec=\(codecByte)")
         }
-        guard codecByte == AudioCodecId.pcm.rawValue else {
-            if playCount % 50 == 1 { alog.error("play: codec no PCM (\(codecByte)), ignorado") }
+        guard let payload = receiveDecoder.decode(packet: packet, source: source) else {
+            if playCount % 50 == 1 { alog.error("play: códec \(codecByte) no decodificable, descartado") }
             return
         }
-        let payload = packet.subdata(in: (packet.startIndex + 1)..<packet.endIndex)
         guard let inBuffer = Self.buffer(from: payload, format: networkFormat),
               let src = sourceFor(source), let converter = src.converter else { return }
         let targetFormat = converter.outputFormat

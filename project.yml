@@ -82,8 +82,15 @@ targets:
       - path: MotoBridge/Core/Network/InternetTransport.swift
       - path: MotoBridge/Core/Diagnostics/Logger.swift
       - path: MotoBridge/Core/Audio/AudioCodec.swift
+      - path: MotoBridge/Core/Audio/AdpcmCodec.swift
+      - path: MotoBridge/Core/Audio/OpusCodec.swift
+      - path: MotoBridge/Core/Audio/ReceiveDecoder.swift
+      - path: MotoBridge/Core/Audio/VoiceActivityGate.swift
+      - path: MotoBridge/Core/Network/ListenMode.swift
       - path: MotoBridge/Core/Audio/VoiceEnhancer.swift
       - path: MotoBridge/Core/Audio/PlaybackJitterGate.swift
+    dependencies:
+      - package: Opus
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.motobridge.relay.monkeyfon
@@ -116,6 +123,16 @@ targets:
       - path: MotoBridge/Core/Network/InternetPathSelector.swift
       - path: MotoBridge/Core/Network/InternetTransport.swift
       - path: MotoBridge/Core/Diagnostics/Logger.swift
+      - path: MotoBridgeTests/CodecTests.swift
+      - path: MotoBridgeTests/DataSaverTests.swift
+      - path: MotoBridge/Core/Audio/AudioCodec.swift
+      - path: MotoBridge/Core/Audio/AdpcmCodec.swift
+      - path: MotoBridge/Core/Audio/OpusCodec.swift
+      - path: MotoBridge/Core/Audio/ReceiveDecoder.swift
+      - path: MotoBridge/Core/Audio/VoiceActivityGate.swift
+      - path: MotoBridge/Core/Network/ListenMode.swift
+    dependencies:
+      - package: Opus
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.motobridge.relay.tests

@@ -17,6 +17,9 @@ final class InternetPathSelector {
     static let ruleRWindow: TimeInterval = 3
     static let toLocalAfter: TimeInterval = 10
     static let memberTTL: TimeInterval = 10
+    /// En escucha profunda (ListenMode) la presencia por internet llega cada 8 s: la caducidad de miembros sube a 30 s
+    /// para que no se pierdan entre latidos. Nada más cambia (1,5 s / 10 s / 3 s siguen igual).
+    static let deepMemberTTL: TimeInterval = 30
     static let maxOrigins = 32
 
     /// Un rider "cerca" solo corta el audio por internet si de él llegó audio local en ≤ este tiempo
@@ -36,6 +39,12 @@ final class InternetPathSelector {
     }
     private var entries: [UInt32: Entry] = [:]
     private let lock = NSLock()
+    private var deep = false
+    /// true en escucha profunda: usa `deepMemberTTL` en vez de `memberTTL`.
+    var deepListen: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return deep }
+        set { lock.lock(); deep = newValue; lock.unlock() }
+    }
     private let clock: () -> Date
     init(clock: @escaping () -> Date = Date.init) { self.clock = clock }
 
@@ -157,7 +166,7 @@ final class InternetPathSelector {
 
     private func memberIds(_ now: Date) -> [UInt32] {
         entries.compactMap { k, e in
-            if let t = e.lastInternet, now.timeIntervalSince(t) <= Self.memberTTL { return k }
+            if let t = e.lastInternet, now.timeIntervalSince(t) <= (deep ? Self.deepMemberTTL : Self.memberTTL) { return k }
             return nil
         }
     }
