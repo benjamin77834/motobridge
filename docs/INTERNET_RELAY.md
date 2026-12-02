@@ -70,7 +70,7 @@ Aproximadamente 8 USD al mes: instancia ~3.0, IPv4 pública ~3.7, disco EBS ~0.7
 ## Límites
 - **Sin cifrado de extremo a extremo.** El relay ve el audio en claro y el tráfico viaja sin cifrar. El spec `audio-encryption` lo cubre después.
 - El código de grupo es la única autenticación y viaja en claro en el REGISTER.
-- Mac queda para después.
+- La app Mac se describe en su sección.
 - Sin puente: lo que llega por internet no se reenvía a la red local ni al revés.
 ## App iOS
 - **Ajustes** (pantalla principal del bridge): "Conectar por internet" (apagado por defecto), "Servidor (host:puerto)" y "Código de grupo". Se guardan en UserDefaults (`internetEnabled`, `internetServer`, `internetGroupCode`). Los cambios de texto se aplican 1 s después de dejar de escribir, para no registrar con un código a medias.
@@ -86,3 +86,14 @@ Mismo protocolo y misma regla R que iOS. Código en `android/app/src/main/java/c
 - **Permisos**: `INTERNET` y `ACCESS_NETWORK_STATE`.
 - **Pruebas**: `InternetRelayTest` (mismos vectores que `InternetRelayTests.swift`) y `InternetRelayE2ETest`, que solo corre con `RELAY_HOST`, `RELAY_PORT` y `RELAY_GROUP` en el entorno.
 - Sin cifrado, igual que iOS.
+
+## App Mac (Mono Bridge Relay)
+Mismo protocolo, misma selección Cerca/Internet y misma regla R que iOS. Código en `MonoBridgeRelay/RelaySession.swift` (integración) y `RelayApp.swift` (tarjeta "Conectar por internet").
+- **Código compartido, no copiado**: el target Mac compila directamente los archivos de iOS `InternetRelayPacket`, `InternetEndpoint`, `InternetPathSelector`, `InternetTransport`, `AudioTransport` y `Logger` (ver `project.yml`). Único cambio en iOS: `InternetTransport` tiene una init con `uid` y `localName` explícitos; la init anterior sigue existiendo bajo `#if os(iOS)` y hace exactamente lo mismo que antes. La Mac pasa su UID y su nombre (`relayName`).
+- **Ajustes** (en la ventana principal): "Conectar por internet" (apagado por defecto), "Servidor (host:puerto)" y "Código de grupo" (campo oculto), guardados en UserDefaults (`relayInternetEnabled`, `relayInternetServer`, `relayInternetGroupCode`). Los cambios de texto se aplican 1 s después de dejar de escribir. Muestra estado, latencia, riders, datos enviados/recibidos de la sesión (se reinician al activar el nodo) y duplicados descartados.
+- **Cerca / Internet**: etiqueta por rider en la lista y en el radar (cada 1 s se evalúa; las etiquetas se refrescan con la presencia). Un rider que solo llega por internet se dibuja en el anillo lejano con "por internet".
+- **Qué sale por internet**: presencia siempre (cada 2 s); alarma, mensajes (grupo y a persona), pickup ("Llamar" a un rider de internet) y audio en vivo solo si algún miembro no está cerca (`shouldSendInternet`). Con internet activo la presencia local pasa a 1 s y también sale por Multipeer, para que los iPhones vean a la Mac como cercana. Con internet apagado todo queda como antes.
+- **Qué entra**: lo de internet pasa por la regla R (se descarta si ese origen se oyó en local en ≤ 3 s), por el dedupe de malla si trae cabecera y luego por el mismo manejo de presencia, alarma, texto y pickup que lo local. El audio en vivo de internet solo se reproduce si el audio de la Mac está encendido (experimental, apagado por defecto).
+- **Decisión sobre el puente**: la Mac NO reenvía entre la red local e internet (ni audio ni avisos). Motivo: un iPhone con internet recibiría el mismo paquete por la Mac (local) y por su propio relay, sin `originId`/`packetId` en el formato local sin malla para deduplicar; además la presencia reenviada marcaría como "cerca" a un rider lejano y apagaría el envío por internet de los demás (rompe la histéresis). Bucles y duplicados quedan evitados porque cada camino termina en la Mac. La Mac sigue repitiendo entre Multipeer y Universal como antes. Si más adelante se quiere, un puente solo de avisos (alarma/texto) necesitaría `packetId` en el formato local; queda fuera.
+- **Red**: reconexión al cambiar de red con `NWPathMonitor` (del transporte compartido). Entitlements: `network.client` y `network.server` (ya presentes).
+- **Pruebas**: target `MonoBridgeRelayTests` (scheme `MonoBridgeRelayTests`) reutiliza `InternetRelayTests.swift` de iOS (códec, selección de camino, E2E con `TEST_RUNNER_RELAY_*`) y añade `MacInternetTransportTests`. No se probó con teléfonos reales.

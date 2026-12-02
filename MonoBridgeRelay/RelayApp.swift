@@ -49,6 +49,7 @@ struct RelayView: View {
             }
 
             nameCard
+            internetCard
             DisclosureGroup(HotspotGuideContent.entryTitle) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(HotspotGuideContent.intro).font(.callout)
@@ -102,7 +103,7 @@ struct RelayView: View {
             statsRow
             eventsCard
             Spacer()
-            Text("Nodo de malla: une iPhones (Apple) y Android (red local). Radar, alarma y mensajes funcionan con ambos; el audio en vivo es solo con iPhone, es EXPERIMENTAL y puede desconectarse. El audio no se graba. No reemplaza a servicios de emergencia.")
+            Text("Nodo de malla: une iPhones (Apple) y Android (red local), y opcionalmente el grupo de internet (sin puente hacia la red local). Radar, alarma y mensajes funcionan con ambos; el audio en vivo es solo con iPhone, es EXPERIMENTAL y puede desconectarse. El audio no se graba. No reemplaza a servicios de emergencia.")
                 .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(20)
@@ -154,6 +155,17 @@ struct RelayView: View {
                     Text(name)
                     Spacer()
                     Text("Conectado · red local").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            // Riders del grupo de internet (con la conexión por internet encendida).
+            ForEach(relay.internetPeers.filter { !relay.connectedPeers.contains($0) && !relay.universalPeers.contains($0) }, id: \.self) { name in
+                HStack {
+                    Image(systemName: "globe").foregroundStyle(.blue)
+                    Text(name)
+                    Spacer()
+                    Text("Conectado · internet").font(.caption).foregroundStyle(.secondary)
+                    Button("Llamar") { relay.callInternetPeer(name) }
+                        .buttonStyle(.bordered)
                 }
             }
             ForEach(relay.nearby, id: \.self) { name in
@@ -271,6 +283,34 @@ struct RelayView: View {
         }
     }
 
+    // Conexión por internet (relay): apagada por defecto. Cerca = red local, lejos = internet.
+    private var internetCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Conectar por internet", isOn: $relay.internetEnabled)
+                .font(.subheadline.weight(.semibold))
+            if relay.internetEnabled {
+                TextField("Servidor (host:puerto)", text: $relay.internetServer)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                SecureField("Código de grupo", text: $relay.internetGroupCode)
+                    .textFieldStyle(.roundedBorder)
+                Text(relay.internetStatusText).font(.caption).foregroundStyle(.secondary)
+                Text("Datos de esta sesión: ↑ \(Self.bytes(relay.internetBytesSent)) · ↓ \(Self.bytes(relay.internetBytesReceived))"
+                     + (relay.internetDuplicatesDropped > 0 ? " · \(relay.internetDuplicatesDropped) duplicados descartados" : ""))
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Text("Cerca de los demás usa solo la red local; si alguien se aleja, el audio y los avisos salen por internet. Sin cifrado de extremo a extremo (prueba). La Mac no hace de puente entre la red local e internet.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .background(Color.blue.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private static func bytes(_ n: Int) -> String {
+        n < 1024 ? "\(n) B" : String(format: n < 1_048_576 ? "%.1f KB" : "%.2f MB", Double(n) / (n < 1_048_576 ? 1024 : 1_048_576))
+    }
+
     private var nameCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Mi nombre").font(.subheadline.weight(.semibold))
@@ -325,6 +365,12 @@ struct RelayView: View {
                             HStack(spacing: 6) {
                                 Text(r.name).font(.body.weight(.medium))
                                 trendBadge(r.trend)
+                                if let p = r.path {
+                                    Text(p).font(.system(size: 9, weight: .bold))
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background((p == "Cerca" ? Color.green : Color.blue).opacity(0.25))
+                                        .clipShape(Capsule())
+                                }
                             }
                             if let d = detail(r) {
                                 Text(d).font(.caption2).foregroundStyle(.orange)
@@ -334,7 +380,7 @@ struct RelayView: View {
                         // Rastro (mini-gráfica de proximidad en el tiempo).
                         TrailSparkline(trail: r.trail, color: color(r.level))
                             .frame(width: 70, height: 24)
-                        Text(label(r.level, hops: r.hops))
+                        Text(label(r.level, hops: r.hops, path: r.path))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -416,10 +462,10 @@ struct RelayView: View {
     private func color(_ l: RelaySession.RiderNode.Level) -> Color {
         switch l { case .near: return .green; case .far: return .yellow; case .lost: return .red }
     }
-    private func label(_ l: RelaySession.RiderNode.Level, hops: Int) -> String {
+    private func label(_ l: RelaySession.RiderNode.Level, hops: Int, path: String?) -> String {
         switch l {
         case .near: return "cerca"
-        case .far: return "lejos (\(hops) saltos)"
+        case .far: return path == "Internet" ? "por internet" : "lejos (\(hops) saltos)"
         case .lost: return "sin señal"
         }
     }

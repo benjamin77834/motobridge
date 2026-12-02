@@ -66,15 +66,24 @@ final class InternetTransport: AudioTransport {
     private var latency: Double?
     private var roster: [String] = []
 
-    init(host: String, port: UInt16, group: String, originId: UInt32) {
+    /// `uid` y `localName` los pone quien lo usa (la app Mac no tiene `PeerBridgeSession`).
+    init(host: String, port: UInt16, group: String, originId: UInt32, uid: String, localName: String) {
         self.host = host
         self.port = port
         self.group = group
         self.originId = originId
-        self.uid = PeerBridgeSession.deviceUID
-        self.localName = RiderName.current(prefix: PeerBridgeSession.devicePrefix,
-                                           uid: PeerBridgeSession.deviceUID)
+        self.uid = uid
+        self.localName = localName
     }
+    #if os(iOS)
+    /// iOS: UID y nombre del rider de siempre (mismo comportamiento que antes).
+    convenience init(host: String, port: UInt16, group: String, originId: UInt32) {
+        self.init(host: host, port: port, group: group, originId: originId,
+                  uid: PeerBridgeSession.deviceUID,
+                  localName: RiderName.current(prefix: PeerBridgeSession.devicePrefix,
+                                               uid: PeerBridgeSession.deviceUID))
+    }
+    #endif
 
     // MARK: - Control
 

@@ -35,7 +35,8 @@ final class RelaySession: NSObject, ObservableObject {
 
     /// Todos los dispositivos con los que se puede hablar (Multipeer + Universal).
     var allPeers: [String] {
-        connectedPeers + universalPeers.filter { !connectedPeers.contains($0) }
+        let local = connectedPeers + universalPeers.filter { !connectedPeers.contains($0) }
+        return local + internetPeers.filter { !local.contains($0) }
     }
 
     /// Un nodo visto en la malla (rider o repetidor), con su última señal.
@@ -51,6 +52,8 @@ final class RelaySession: NSObject, ObservableObject {
         /// Rastro: historial de cercanía (menos saltos = más cerca). Guardamos
         /// como "proximidad" 0..1 (1 = pegado, 0 = lejos) para la mini-gráfica.
         var trail: [Double] = []
+        /// "Cerca" o "Internet" con la conexión por internet activa (nil = n/d).
+        var path: String? = nil
         enum Level { case near, far, lost }
         var level: Level {
             let age = Date().timeIntervalSince(lastSeen)
@@ -136,6 +139,202 @@ final class RelaySession: NSObject, ObservableObject {
     }
     private var payloadLogCount = 0
 
+    // MARK: Internet (relay)
+    /// "Conectar por internet": apagado por defecto y persistido. Sin cifrado de extremo a extremo.
+    @Published var internetEnabled: Bool = (UserDefaults.standard.object(forKey: "relayInternetEnabled") as? Bool) ?? false {
+        didSet {
+            UserDefaults.standard.set(internetEnabled, forKey: "relayInternetEnabled")
+            applyInternetTransport()
+        }
+    }
+    /// Servidor del relay como "host:puerto".
+    @Published var internetServer: String = UserDefaults.standard.string(forKey: "relayInternetServer") ?? "" {
+        didSet {
+            UserDefaults.standard.set(internetServer, forKey: "relayInternetServer")
+            scheduleInternetApply()
+        }
+    }
+    @Published var internetGroupCode: String = UserDefaults.standard.string(forKey: "relayInternetGroupCode") ?? "" {
+        didSet {
+            UserDefaults.standard.set(internetGroupCode, forKey: "relayInternetGroupCode")
+            scheduleInternetApply()
+        }
+    }
+    @Published private(set) var internetState: TransportState = .notConnected
+    @Published private(set) var internetLatencyMs: Int?
+    /// Riders del grupo de internet (roster del relay, sin la Mac).
+    @Published private(set) var internetPeers: [String] = []
+    /// Paquetes de internet descartados porque ese rider se oye por la red local (regla R).
+    @Published private(set) var internetDuplicatesDropped = 0
+    @Published private(set) var internetStatusText = ""
+    /// Datos usados por internet en esta sesión (con cabeceras IP/UDP estimadas).
+    @Published private(set) var internetBytesSent = 0
+    @Published private(set) var internetBytesReceived = 0
+    /// Se asigna en main y se lee también desde el hilo de audio: siempre bajo `stateLock`.
+    private var internetTransportStore: InternetTransport?
+    private var internetTransport: InternetTransport? {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return internetTransportStore }
+        set { stateLock.lock(); internetTransportStore = newValue; stateLock.unlock() }
+    }
+    private var internetCodeInvalid = false
+    private var internetApplyWork: DispatchWorkItem?
+    private var internetUsageBase: (sent: Int, received: Int) = (0, 0)
+    /// Camino por rider (Cerca / Internet) con histéresis; decide si sale audio por internet.
+    private let pathSelector = InternetPathSelector()
+    private var internetRosterCount = 0          // bajo stateLock
+    private var internetNeighborIds = Set<String>()   // bajo stateLock
+    /// originId de cada rider por nombre (se aprende de la presencia). Solo hilo principal.
+    private var riderOrigins: [String: UInt32] = [:]
+    private var presenceTick = 0
+
+    /// Aplica los cambios de texto 1 s después de dejar de escribir.
+    private func scheduleInternetApply() {
+        internetApplyWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.applyInternetTransport() }
+        internetApplyWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+    }
+
+    /// (Re)crea el transporte según los ajustes. Se inicia solo si el nodo está activo.
+    private func applyInternetTransport() {
+        internetApplyWork?.cancel()
+        if let old = internetTransport {
+            let u = old.dataUsage
+            internetUsageBase.sent += u.sent
+            internetUsageBase.received += u.received
+        }
+        internetTransport?.stop()
+        internetTransport = nil
+        internetCodeInvalid = false
+        internetState = .notConnected
+        internetLatencyMs = nil
+        internetPeers = []
+        stateLock.lock(); internetRosterCount = 0; internetNeighborIds = []; stateLock.unlock()
+        pathSelector.removeAll()
+        let code = internetGroupCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if internetEnabled, let ep = InternetEndpoint.parse(internetServer), !code.isEmpty {
+            let t = InternetTransport(host: ep.host, port: ep.port, group: code, originId: mesh.localOriginId,
+                                      uid: Self.deviceUID, localName: localName.isEmpty ? "Mac Relay" : localName)
+            wireInternetTransport(t)
+            internetTransport = t
+            if running { t.start() }
+        }
+        refreshInternetStatus()
+        updatePresenceTimer()
+        refreshInternetPathsAndUsage()
+    }
+
+    private func refreshInternetStatus() {
+        guard internetEnabled else { internetStatusText = ""; return }
+        if internetTransport == nil {
+            internetStatusText = "Internet: falta servidor (host:puerto) o código"
+        } else if internetCodeInvalid {
+            internetStatusText = "Internet: Código no válido"
+        } else if !running {
+            internetStatusText = "Internet: se conecta al activar el nodo"
+        } else {
+            switch internetState {
+            case .connected:
+                var t = "Internet: Conectado"
+                if let ms = internetLatencyMs { t += " · \(ms) ms" }
+                t += " · \(internetPeers.count) rider\(internetPeers.count == 1 ? "" : "s")"
+                internetStatusText = t
+            case .connecting: internetStatusText = "Internet: Conectando…"
+            case .notConnected: internetStatusText = "Internet: Sin conexión"
+            }
+        }
+    }
+
+    /// Envía por internet. La presencia siempre sale (es lo que da a conocer a los miembros y es
+    /// mínima); todo lo demás solo si algún miembro no se alcanza por el camino local.
+    private func sendInternet(_ data: Data, alwaysSend: Bool = false) {
+        guard let t = internetTransport else { return }
+        if !alwaysSend {
+            stateLock.lock(); let roster = internetRosterCount; stateLock.unlock()
+            guard pathSelector.shouldSendInternet(rosterCount: roster) else { return }
+        }
+        t.sendAudio(data)
+    }
+
+    /// ¿Hay un transporte de internet que pueda recibir un envío? (para los avisos "sin peers").
+    private var hasInternetPeers: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return internetTransportStore != nil && internetRosterCount > 0
+    }
+
+    /// Camino mostrado por rider y datos usados. Corre en main cada 2 s.
+    private func refreshInternetPathsAndUsage() {
+        for i in riders.indices {
+            var label: String? = nil
+            if internetEnabled, let origin = riderOrigins[riders[i].name] {
+                if pathSelector.isMember(origin: origin) {
+                    label = pathSelector.path(origin: origin) == .local ? "Cerca" : "Internet"
+                } else if pathSelector.isActiveLocal(origin: origin) {
+                    label = "Cerca"
+                }
+            }
+            if riders[i].path != label { riders[i].path = label }
+        }
+        let u = internetTransport?.dataUsage ?? (0, 0)
+        let sent = internetUsageBase.sent + u.0, received = internetUsageBase.received + u.1
+        if internetBytesSent != sent { internetBytesSent = sent }
+        if internetBytesReceived != received { internetBytesReceived = received }
+    }
+
+    private func wireInternetTransport(_ t: InternetTransport) {
+        t.onAudioData = { [weak self] data, neighborId in
+            self?.handleInternet(data, neighborId: neighborId)
+        }
+        t.onStateChange = { [weak self] s in
+            guard let self else { return }
+            self.internetState = s
+            self.refreshInternetStatus()
+        }
+        t.onLatency = { [weak self] ms in
+            guard let self else { return }
+            self.internetLatencyMs = ms
+            self.refreshInternetStatus()
+        }
+        t.onInvalidGroup = { [weak self] in
+            guard let self else { return }
+            self.internetCodeInvalid = true
+            self.refreshInternetStatus()
+        }
+        t.onPeersChange = { [weak self] _, connected in
+            guard let self else { return }
+            let names = connected.map { $0.name }
+            let added = names.filter { !self.allPeers.contains($0) }
+            if !added.isEmpty, !self.allPeers.isEmpty { self.playChime(.connected) }
+            self.stateLock.lock()
+            self.internetRosterCount = names.count
+            if names.isEmpty { self.internetNeighborIds = [] }
+            self.stateLock.unlock()
+            self.internetPeers = names
+            self.refreshInternetStatus()
+        }
+        t.onEvent = { [weak self] line in self?.addEvent("[Internet] " + line) }
+    }
+
+    /// Paquete llegado por el relay. Nunca se reenvía a la red local (la Mac no hace de puente).
+    private func handleInternet(_ data: Data, neighborId: String) {
+        guard let origin = UInt32(neighborId.dropFirst(2), radix: 16) else { return }
+        pathSelector.noteInternet(origin: origin)   // miembro del grupo de internet
+        // Regla R: si ese rider se oye por la red local, el camino internet se descarta.
+        if pathSelector.isActiveLocal(origin: origin) {
+            DispatchQueue.main.async { self.internetDuplicatesDropped += 1 }
+            return
+        }
+        let payload: Data
+        if data.first == VoiceChannel.magic {
+            payload = data
+        } else if let inc = mesh.processIncoming(data), inc.isNew {
+            payload = inc.payload          // lo de internet nunca se reenvía (sin puente)
+        } else {
+            return
+        }
+        handlePayload(payload, hops: 0, forward: false, neighborId: neighborId, viaInternet: true)
+    }
+
     // MARK: Canal Universal (Android)
     private let universal: UniversalTransport
     private var presenceTimer: Timer?
@@ -179,8 +378,8 @@ final class RelaySession: NSObject, ObservableObject {
         advertiser.startAdvertisingPeer()
         browser.startBrowsingForPeers()
         universal.start()
-        startPresenceTimer()
         scanning = true
+        updatePresenceTimer()
         addEvent("Escaneo ON")
     }
 
@@ -189,8 +388,8 @@ final class RelaySession: NSObject, ObservableObject {
         advertiser.stopAdvertisingPeer()
         browser.stopBrowsingForPeers()
         universal.stop()
-        presenceTimer?.invalidate(); presenceTimer = nil
         scanning = false
+        updatePresenceTimer()
         addEvent("Escaneo OFF (ahorro de batería)")
     }
 
@@ -206,6 +405,14 @@ final class RelaySession: NSObject, ObservableObject {
         let pickup = VoiceChannel.wrapPickup(from: localName, to: Self.idFor(name: name))
         browser.invitePeer(peer, to: session, withContext: pickup, timeout: MultipeerInvitePolicy.invitationTimeout)
         addEvent("Invitando a \(name) (pickup)")
+    }
+
+    /// "Llamar" a un rider que solo está por internet: manda el pickup por el relay
+    /// (el otro lado suena su timbre). Los de red local usan `connect(toName:)`.
+    func callInternetPeer(_ name: String) {
+        guard internetTransport != nil else { return }
+        sendInternet(VoiceChannel.wrapPickup(from: localName, to: Self.idFor(name: name)))
+        addEvent("Llamando a \(name) por internet")
     }
 
     // MARK: Pickup y timbre
@@ -281,7 +488,8 @@ final class RelaySession: NSObject, ObservableObject {
             self.universalKeys = keys
             self.universalAliases = self.universalAliases.filter { keys.contains($0.key) }
             self.stateLock.unlock()
-            self.capabilities.retainNeighbors(Set(keys).union(self.session.connectedPeers.map(\.displayName)))
+            self.stateLock.lock(); let internetIds = self.internetNeighborIds; self.stateLock.unlock()
+            self.capabilities.retainNeighbors(Set(keys).union(self.session.connectedPeers.map(\.displayName)).union(internetIds))
             self.publishUniversalPeers()
         }
         universal.onEvent = { [weak self] line in self?.addEvent("[Universal] " + line) }
@@ -296,6 +504,7 @@ final class RelaySession: NSObject, ObservableObject {
             let out = self.mesh.wrapOutgoing(channeled)
             let peers = self.session.connectedPeers
             if !peers.isEmpty { try? self.session.send(out, toPeers: peers, with: .unreliable) }
+            self.sendInternet(channeled)   // solo si algún miembro no está cerca
         }
     }
 
@@ -315,6 +524,11 @@ final class RelaySession: NSObject, ObservableObject {
         // Automático: escanea de una vez. Manual: queda sin escanear hasta que
         // pulses "Buscar dispositivos" (ahorra batería, igual que en iPhone).
         if autoConnect { startScan() }
+        internetUsageBase = (0, 0)
+        internetTransport?.resetDataUsage()
+        internetTransport?.start()
+        refreshInternetStatus()
+        updatePresenceTimer()
         addEvent("Relay iniciado como \"\(localName)\"")
         // IMPORTANTE: el audio (engine de micrófono) NO arranca aquí. Correr el
         // engine de captura de forma continua interfiere con Multipeer y provoca
@@ -331,6 +545,7 @@ final class RelaySession: NSObject, ObservableObject {
         advertiser.stopAdvertisingPeer()
         browser.stopBrowsingForPeers()
         universal.stop()
+        internetTransport?.stop()
         presenceTimer?.invalidate(); presenceTimer = nil
         session.disconnect()
         audio.isTransmitting = false
@@ -344,6 +559,11 @@ final class RelaySession: NSObject, ObservableObject {
             self.failures.removeAll()
             self.connectedPeers = []
             self.universalPeers = []
+            self.internetPeers = []
+            self.internetLatencyMs = nil
+            self.riderOrigins = [:]
+            self.refreshInternetPathsAndUsage()
+            self.refreshInternetStatus()
             self.riders = []
             self.nearby = []
             self.scanning = false
@@ -377,12 +597,13 @@ final class RelaySession: NSObject, ObservableObject {
         let channeled = VoiceChannel.wrap(payload, type: .text, targetId: target)
         let all = session.connectedPeers
         let uTargets = universalTargets(for: name, directMultipeer: all.contains { $0.displayName == name })
-        guard !all.isEmpty || uTargets.hasPeers else { addEvent("Sin peers para el mensaje"); return }
+        guard !all.isEmpty || uTargets.hasPeers || hasInternetPeers else { addEvent("Sin peers para el mensaje"); return }
         // Privado a alguien conectado directo: solo a ese peer (más discreto).
         var peers = all
         if let name, let direct = all.first(where: { $0.displayName == name }) { peers = [direct] }
         if !peers.isEmpty { try? session.send(channeled, toPeers: peers, with: .reliable) }
         sendUniversal(channeled, keys: uTargets.keys)
+        sendInternet(channeled)
         addEvent(name == nil ? "✉️ Mensaje al grupo: \(clean)" : "✉️ Mensaje a \(name!): \(clean)")
     }
 
@@ -393,18 +614,20 @@ final class RelaySession: NSObject, ObservableObject {
     /// mandamos un texto explícito para que quede claro de quién viene.
     func sendAlarm() {
         let peers = session.connectedPeers
-        guard !peers.isEmpty || universalTargets(for: nil, directMultipeer: false).hasPeers else {
+        guard !peers.isEmpty || universalTargets(for: nil, directMultipeer: false).hasPeers || hasInternetPeers else {
             addEvent("Sin peers para la alarma"); return
         }
         // 1) Alarma (prioridad + aviso de voz genérico en el iPhone/Android).
         let alarm = VoiceChannel.wrap(Data(), type: .alarm, targetId: 0)
         if !peers.isEmpty { try? session.send(alarm, toPeers: peers, with: .reliable) }
         sendUniversal(alarm, keys: nil)
+        sendInternet(alarm)
         // 2) Texto con el detalle (se lee por voz): quién y qué.
         if let payload = "Emergencia. Alerta desde \(localName)".data(using: .utf8) {
             let txt = VoiceChannel.wrap(payload, type: .text, targetId: 0)
             if !peers.isEmpty { try? session.send(txt, toPeers: peers, with: .reliable) }
             sendUniversal(txt, keys: nil)
+            sendInternet(txt)
         }
         addEvent("🚨 ALARMA enviada al grupo")
     }
@@ -455,14 +678,40 @@ final class RelaySession: NSObject, ObservableObject {
 
     /// Latido de presencia por Universal cada 2 s (igual que iOS/Android) para que
     /// los Android vean a la Mac en su radar. Payload: nombre de la Mac.
+    ///
+    /// Con internet activo el latido pasa a 1 s (la cercanía se pierde a 1.5 s) y
+    /// también sale por Multipeer para que los iPhones sepan que la Mac está cerca;
+    /// a internet va cada 2 s. Con internet apagado todo queda como antes (2 s, solo Universal).
     private func startPresenceTimer() {
         presenceTimer?.invalidate()
-        let t = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
-            guard let self, let payload = (self.localName + "\n" + PresenceCodec.capabilityLines(originId: self.mesh.localOriginId)).data(using: .utf8) else { return }
-            self.sendUniversal(VoiceChannel.wrap(payload, type: .presence, targetId: 0), keys: nil)
+        presenceTick = 0
+        let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.presenceTick += 1
+            self.sendPresence()
+            if self.internetEnabled { self.refreshInternetPathsAndUsage() }
         }
         RunLoop.main.add(t, forMode: .common)
         presenceTimer = t
+    }
+
+    /// El latido corre si se escanea o si hay internet activo con el nodo encendido.
+    private func updatePresenceTimer() {
+        let needed = running && (scanning || internetTransport != nil)
+        if needed, presenceTimer == nil { startPresenceTimer() }
+        if !needed { presenceTimer?.invalidate(); presenceTimer = nil }
+    }
+
+    private func sendPresence() {
+        guard let payload = (localName + "\n" + PresenceCodec.capabilityLines(originId: mesh.localOriginId)).data(using: .utf8) else { return }
+        let packet = VoiceChannel.wrap(payload, type: .presence, targetId: 0)
+        let internetOn = internetEnabled
+        if scanning, internetOn || presenceTick % 2 == 0 {
+            sendUniversal(packet, keys: nil)
+            let peers = session.connectedPeers
+            if internetOn, !peers.isEmpty { try? session.send(packet, toPeers: peers, with: .unreliable) }
+        }
+        if internetOn, presenceTick % 2 == 0 { sendInternet(packet, alwaysSend: true) }
     }
 
     /// Envía por Universal un paquete propio (sin cabecera de malla, como hace iOS
@@ -537,6 +786,7 @@ final class RelaySession: NSObject, ObservableObject {
         if data.first == VoiceChannel.magic {
             handlePayload(data, hops: 0, universalKey: key, neighborId: key)
         } else if let inc = mesh.processIncoming(data), inc.isNew {
+            if inc.origin != mesh.localOriginId { pathSelector.noteLocal(origin: inc.origin) }
             // Desenvuelto para uso local; al lado Multipeer va el paquete de malla
             // con TTL-1 (mismo mecanismo de IDs/TTL que MeshRelay), sin duplicarlo.
             _ = markSeen(inc.payload)
@@ -664,6 +914,7 @@ extension RelaySession: MCSessionDelegate {
         }
         // Envuelto en malla: desenvolver, reproducir y (si procede) relayar.
         if let incoming = mesh.processIncoming(data) {
+            if incoming.origin != mesh.localOriginId { pathSelector.noteLocal(origin: incoming.origin) }
             // Si el paquete llega de un peer CONECTADO DIRECTO a la Mac, son 0
             // saltos (está pegado), aunque el TTL de malla diga otra cosa. Solo
             // usamos los hops de malla si el emisor NO es un peer directo.
@@ -680,7 +931,7 @@ extension RelaySession: MCSessionDelegate {
     /// Interpreta el payload de la malla: alimenta el radar con la PRESENCIA y
     /// REPRODUCE el audio de grupo entrante (la Mac ahora es puesto de voz).
     private func handlePayload(_ data: Data, hops: Int, universalKey: String? = nil, forward: Bool = true,
-                               neighborId: String = "") {
+                               neighborId: String = "", viaInternet: Bool = false) {
         payloadLogCount += 1
         // Pickup ("X quiere conectarse"): va dirigido a un dispositivo, no se repite
         // entre canales. Los pickups de otros destinatarios se ignoran.
@@ -690,6 +941,8 @@ extension RelaySession: MCSessionDelegate {
         }
         // Universal v1 no trae audio en vivo: se descarta el audio y lo crudo.
         if universalKey != nil, !isControl(data) { return }
+        // Audio en vivo de internet: solo si el audio de la Mac está encendido (experimental).
+        if viaInternet, !isControl(data), !audioReady { return }
         // Control (presencia/alarma/texto/ack): una sola vez por paquete, aunque
         // llegue por los dos canales o rebote; luego se repite al otro canal.
         if forward, isControl(data) {
@@ -731,9 +984,20 @@ extension RelaySession: MCSessionDelegate {
             case .invalid:
                 return
             case .ok(let info):
-                if !neighborId.isEmpty { capabilities.update(neighborId: neighborId, parsed: info, direct: hops == 0) }
+                if !neighborId.isEmpty {
+                    if viaInternet {
+                        stateLock.lock(); internetNeighborIds.insert(neighborId); stateLock.unlock()
+                    } else if let origin = info.originId {
+                        pathSelector.noteLocal(origin: origin)   // regla R + histéresis
+                    }
+                    capabilities.update(neighborId: neighborId, parsed: info, direct: hops == 0)
+                }
+                if let origin = info.originId {
+                    DispatchQueue.main.async { self.riderOrigins[info.name] = origin }
+                }
                 if info.isLegacy { noteLegacyPeer(info.name) }
-                noteRiderSeen(info.name, hops: hops, altitudeMeters: info.alt, batteryPercent: info.bat)
+                // Un rider que solo llega por internet se dibuja lejos (0 de proximidad).
+                noteRiderSeen(info.name, hops: viaInternet ? 6 : hops, altitudeMeters: info.alt, batteryPercent: info.bat)
                 if let universalKey {
                     stateLock.lock(); universalAliases[universalKey] = info.name; stateLock.unlock()
                     publishUniversalPeers()
@@ -745,7 +1009,7 @@ extension RelaySession: MCSessionDelegate {
         let myId = Self.idFor(name: localName)
         switch msg.type {
         case .alarm:
-            let known = riders.map(\.name) + universalPeers + connectedPeers
+            let known = riders.map(\.name) + universalPeers + connectedPeers + internetPeers
             let who = known.first { Self.idFor(name: $0) == msg.targetId }
             addEvent(who.map { "🚨 ALARMA de \($0)" } ?? "🚨 ALARMA recibida")
         case .text:

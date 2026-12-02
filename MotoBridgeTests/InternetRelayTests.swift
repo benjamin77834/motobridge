@@ -1,6 +1,8 @@
 import XCTest
 import Network
+#if canImport(MotoBridge)
 @testable import MotoBridge
+#endif
 
 final class InternetRelayTests: XCTestCase {
     private func bytes(_ d: Data) -> [UInt8] { [UInt8](d) }
@@ -209,7 +211,8 @@ final class InternetPathE2ETests: XCTestCase {
         wait(for: [bReady], timeout: 10)
 
         // A: el transporte real de la app; el gate replica NetworkBridgeController.sendInternet.
-        let a = InternetTransport(host: host, port: port, group: group, originId: 0x0A0A0A0A)
+        let a = InternetTransport(host: host, port: port, group: group, originId: 0x0A0A0A0A,
+                                  uid: "e2e-a-\(UUID().uuidString.prefix(8))", localName: "E2E-A")
         let aUp = expectation(description: "A conectado")
         aUp.assertForOverFulfill = false
         a.onStateChange = { if $0 == .connected { aUp.fulfill() } }

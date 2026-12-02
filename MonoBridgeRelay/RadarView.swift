@@ -73,6 +73,10 @@ struct RadarView: View {
             Text(node.name)
                 .font(.system(size: 10, weight: .semibold))
                 .lineLimit(1)
+            if let path = node.path {
+                Text(path).font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(path == "Cerca" ? Color.green : Color.blue)
+            }
             if let line = detailLine(node) {
                 Text(line).font(.system(size: 9)).foregroundStyle(.secondary)
             }
