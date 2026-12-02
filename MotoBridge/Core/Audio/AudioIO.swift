@@ -37,14 +37,12 @@ final class AudioIO {
     }
 
     private let engine = AVAudioEngine()
-    private let playerNode = AVAudioPlayerNode()
 
     /// Formato en el que viaja el audio por la red.
     private let networkFormat: AVAudioFormat
 
     /// Conversores entre el formato del hardware y el de red.
     private var captureConverter: AVAudioConverter?
-    private var playbackConverter: AVAudioConverter?
 
     /// Formato con el que está conectado el playerNode al mixer.
     private var playbackNodeFormat: AVAudioFormat?
@@ -61,7 +59,10 @@ final class AudioIO {
 
     /// Volumen de reproducción (0.0–1.0 del playerNode, puede subir con gain).
     var playbackVolume: Float = 1.0 {
-        didSet { playerNode.volume = min(1.0, playbackVolume) }
+        didSet {
+            pendingLock.lock(); defer { pendingLock.unlock() }
+            for src in sources.values { src.node.volume = min(1.0, playbackVolume) }
+        }
     }
 
     /// Ganancia digital de salida (multiplicador). Amplifica lo que se escucha,
@@ -116,11 +117,9 @@ final class AudioIO {
             log.warning(.audioSession, "No se pudo habilitar AEC: \(error.localizedDescription)")
         }
 
-        engine.attach(playerNode)
-
-        // Formato de reproducción del playerNode: Float32 mono al mismo sample
-        // rate de red. AVAudioPlayerNode trabaja mejor con float; el mixer se
-        // encarga del resample hacia el hardware (altavoz/intercom).
+        // Formato de reproducción de cada fuente: Float32 mono al mismo sample rate de red.
+        // Cada emisor tiene su propio AVAudioPlayerNode (se crea al llegar su primer paquete) y el
+        // mixer los suma; así su jitter buffer y su resampler no se mezclan con los de otro emisor.
         let playbackFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: Self.networkSampleRate,
@@ -128,11 +127,6 @@ final class AudioIO {
             interleaved: false
         )!
         self.playbackNodeFormat = playbackFormat
-        engine.connect(playerNode, to: engine.mainMixerNode, format: playbackFormat)
-
-        // Conversor de reproducción: red (Int16 8k) -> playback (Float32 8k).
-        playbackConverter = AVAudioConverter(from: networkFormat, to: playbackFormat)
-
         // Captura del micrófono.
         // IMPORTANTE: pasamos format: nil al tap. Si pasamos un formato explícito
         // leído antes de que la ruta HFP esté lista (sample rate 0/inválido), el
@@ -146,7 +140,6 @@ final class AudioIO {
 
         engine.prepare()
         try engine.start()
-        playerNode.play()
         isRunning = true
         let hwOut = engine.outputNode.inputFormat(forBus: 0)
         let route = AVAudioSession.sharedInstance().currentRoute
@@ -159,7 +152,6 @@ final class AudioIO {
         guard isRunning else { return }
         engine.inputNode.removeTap(onBus: 0)
         resetPendingBuffers()   // antes de parar el player: sus avisos de buffers pendientes ya no cuentan
-        playerNode.stop()
         engine.stop()
         captureConverter = nil
         captureRemainder = Data()
@@ -263,56 +255,94 @@ final class AudioIO {
     var codec: AudioCodec = PCMCodec()
     private let opusDecoder = OpusCodec()  // para decodificar paquetes Opus entrantes
 
-    /// Jitter buffer de reproducción (ver PlaybackJitterGate): colchón de 60–120 ms que sube con cada
-    /// hueco, arranque diferido tras un hueco y descarte de lo MÁS VIEJO si se acumula > 400 ms.
-    private let jitterGate = PlaybackJitterGate<AVAudioPCMBuffer>()
+    /// Un emisor remoto: su propio jitter buffer (ver PlaybackJitterGate: colchón de 60–120 ms que sube
+    /// con cada hueco, arranque diferido tras un hueco, descarte de lo MÁS VIEJO si se acumula > 400 ms),
+    /// su reproductor y su conversor de muestreo. Todo se toca con `pendingLock` tomado.
+    private final class Source {
+        let gate = PlaybackJitterGate<AVAudioPCMBuffer>()
+        let node = AVAudioPlayerNode()
+        let converter: AVAudioConverter?
+        var lastScheduled: AVAudioPCMBuffer?
+        var lastUsedMs = 0
+        var alive = true
+        var lastLoggedGaps = 0
+        init(converter: AVAudioConverter?) { self.converter = converter }
+    }
+    private var sources: [String: Source] = [:]
+    private static let maxSources = 8
     private let pendingLock = NSLock()
     /// Generación: al reiniciar se incrementa y los avisos de buffers viejos se ignoran.
     private var pendingGeneration = 0
     /// Se llama (en cualquier hilo) por cada paquete entrante descartado (engine parado o cola > 400 ms).
     var onPacketDropped: (() -> Void)?
-    /// Huecos de reproducción, tramas descartadas y colchón actual (diagnóstico).
+    /// Huecos de reproducción y tramas descartadas (suma de todos los emisores) y colchón mayor (diagnóstico).
     var playbackStats: PlaybackJitterGate<AVAudioPCMBuffer>.Stats {
         pendingLock.lock(); defer { pendingLock.unlock() }
-        return jitterGate.stats
+        var total = PlaybackJitterGate<AVAudioPCMBuffer>.Stats()
+        for src in sources.values {
+            let st = src.gate.stats
+            total.gaps += st.gaps; total.droppedFrames += st.droppedFrames
+            total.targetMs = max(total.targetMs, st.targetMs); total.depthMs += st.depthMs
+        }
+        return total
     }
-    private var lastLoggedGaps = 0
-    /// Última trama entregada al reproductor (base del ocultamiento de huecos).
-    private var lastScheduled: AVAudioPCMBuffer?
-
     private func resetPendingBuffers() {
         pendingLock.lock()
-        jitterGate.reset()
+        for src in sources.values { removeLocked(src) }
+        sources.removeAll()
         pendingGeneration += 1
         pendingLock.unlock()
     }
+    private func removeLocked(_ src: Source) {
+        src.alive = false
+        src.gate.reset()
+        src.node.stop()
+        engine.detach(src.node)
+    }
+    /// Devuelve (o crea) el emisor `key`. Con `pendingLock` tomado y el engine corriendo.
+    private func sourceLocked(_ key: String) -> Source? {
+        if let s = sources[key] { return s }
+        guard let fmt = playbackNodeFormat else { return nil }
+        if sources.count >= Self.maxSources,
+           let oldest = sources.min(by: { $0.value.lastUsedMs < $1.value.lastUsedMs }) {
+            removeLocked(oldest.value); sources[oldest.key] = nil
+        }
+        let src = Source(converter: AVAudioConverter(from: networkFormat, to: fmt))
+        src.node.volume = min(1.0, playbackVolume)
+        engine.attach(src.node)
+        engine.connect(src.node, to: engine.mainMixerNode, format: fmt)
+        src.node.play()
+        sources[key] = src
+        return src
+    }
     private static func nowMs() -> Int { Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
 
-    /// Programa en el playerNode lo que el gate liberó. El primer buffer de un arranque se programa a
-    /// `startDelayMs` en el futuro; los siguientes van pegados (sin huecos entre tramas).
-    private func schedule(_ rel: PlaybackJitterGate<AVAudioPCMBuffer>.Release, generation: Int) {
+    /// Programa en el reproductor del emisor lo que su gate liberó. El primer buffer de un arranque se
+    /// programa a `startDelayMs` en el futuro; los siguientes van pegados (sin huecos entre tramas).
+    private func schedule(_ rel: PlaybackJitterGate<AVAudioPCMBuffer>.Release, src: Source, generation: Int) {
         for _ in 0..<rel.droppedFrames { onPacketDropped?() }
-        if rel.concealGap, let last = lastScheduled, let c = PlaybackJitterGate<AVAudioPCMBuffer>.concealment(from: last) {
-            playerNode.scheduleBuffer(c, at: nil, options: [], completionHandler: nil)
+        if rel.concealGap, let last = src.lastScheduled, let c = PlaybackJitterGate<AVAudioPCMBuffer>.concealment(from: last) {
+            src.node.scheduleBuffer(c, at: nil, options: [], completionHandler: nil)
         }
-        if let l = rel.items.last { lastScheduled = l }
+        if let l = rel.items.last { src.lastScheduled = l }
         for (i, buf) in rel.items.enumerated() {
             var when: AVAudioTime?
             if i == 0, let d = rel.startDelayMs {
                 Self.fadeIn(buf)   // arranque suave tras un hueco: sin clic
                 when = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: Double(d) / 1000))
             }
-            playerNode.scheduleBuffer(buf, at: when, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                self?.bufferPlayed(generation: generation)
+            src.node.scheduleBuffer(buf, at: when, options: [], completionCallbackType: .dataPlayedBack) { [weak self, weak src] _ in
+                guard let self, let src else { return }
+                self.bufferPlayed(src, generation: generation)
             }
         }
     }
 
-    private func bufferPlayed(generation: Int) {
+    private func bufferPlayed(_ src: Source, generation: Int) {
         pendingLock.lock()
-        guard pendingGeneration == generation else { pendingLock.unlock(); return }
+        guard pendingGeneration == generation, src.alive else { pendingLock.unlock(); return }
         // Programar dentro del candado: el orden de las tramas en el playerNode debe ser el del gate.
-        schedule(jitterGate.played(nowMs: Self.nowMs()), generation: generation)
+        schedule(src.gate.played(nowMs: Self.nowMs()), src: src, generation: generation)
         pendingLock.unlock()
     }
 
@@ -350,9 +380,14 @@ final class AudioIO {
     // MARK: - Reproducción
 
     /// Recibe Data (1 byte de códec + payload) y la reproduce.
-    func playReceivedAudio(_ packet: Data) {
+    /// `source` identifica al emisor (vecino de transporte); cada uno tiene su propio jitter buffer.
+    func playReceivedAudio(_ packet: Data, from source: String = "") {
         guard packet.count > 1 else { return }
         guard isRunning else { onPacketDropped?(); return }
+        pendingLock.lock()
+        let src = sourceLocked(source)
+        src?.lastUsedMs = Self.nowMs()
+        pendingLock.unlock()
         // Leer cabecera de códec y decodificar el payload.
         let codecByte = packet[packet.startIndex]
         let payload = packet.subdata(in: (packet.startIndex + 1)..<packet.endIndex)
@@ -364,7 +399,7 @@ final class AudioIO {
         }
         guard let data = pcm,
               let inBuffer = Self.buffer(from: data, format: networkFormat),
-              let converter = playbackConverter else { return }
+              let src, let converter = src.converter else { return }
 
         // Nivel de la voz ENTRANTE (señal del otro). Sirve en Modo Rescate como
         // pista de cercanía: más fuerte = más cerca (imperfecto por el concreto,
@@ -390,13 +425,14 @@ final class AudioIO {
         guard status != .error, outBuffer.frameLength > 0 else { return }
         applyFloatGain(to: outBuffer, gain: outputGain)
         pendingLock.lock()
+        guard src.alive else { pendingLock.unlock(); return }
         let generation = pendingGeneration
-        schedule(jitterGate.push(outBuffer, nowMs: Self.nowMs()), generation: generation)
-        let gaps = jitterGate.stats.gaps
-        let target = jitterGate.stats.targetMs
-        let dropped = jitterGate.stats.droppedFrames
-        let logGap = gaps != lastLoggedGaps
-        lastLoggedGaps = gaps
+        schedule(src.gate.push(outBuffer, nowMs: Self.nowMs()), src: src, generation: generation)
+        let gaps = src.gate.stats.gaps
+        let target = src.gate.stats.targetMs
+        let dropped = src.gate.stats.droppedFrames
+        let logGap = gaps != src.lastLoggedGaps
+        src.lastLoggedGaps = gaps
         pendingLock.unlock()
         if logGap {
             log.warning(.audioSession, "Hueco de reproducción #\(gaps): colchón sube a \(target) ms, descartadas=\(dropped)")

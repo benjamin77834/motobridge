@@ -6,16 +6,17 @@ import AVFoundation
 /// Problema que resuelve: el emisor manda 5 tramas de 20 ms casi juntas cada 100 ms. Si cada trama se
 /// programa en el reproductor apenas llega, al terminar la ráfaga la cola queda en ~0 y cualquier
 /// retraso de red deja un hueco (voz robotizada). Aquí:
-/// - Al empezar una frase, o tras un hueco, se pide al reproductor que arranque [targetMs] después
+/// - Al empezar una frase, o tras un hueco, se pide al reproductor que arranque [targetMs] después (120 ms
+///   la primera vez: el jitter relativo de hasta 120 ms queda cubierto desde el primer paquete)
 ///   (`startDelayMs`), así hay un colchón por delante de la siguiente ráfaga.
-/// - Cada hueco real (la cola se vació en medio de una frase) sube el colchón 20 ms (60–120 ms); sin
+/// - Cada hueco real (la cola se vació en medio de una frase) sube el colchón (60–120 ms); sin
 ///   huecos durante 10 s baja 10 ms al empezar una frase.
 /// - Al reproductor solo se le entregan [feedAhead] tramas; el resto espera aquí. Si se acumula más de
 ///   [maxDepthMs] se descarta lo MÁS VIEJO (no lo nuevo).
 /// No es seguro entre hilos: quien lo use debe serializar las llamadas.
 final class PlaybackJitterGate<T> {
     static var minTargetMs: Int { 60 }
-    static var startTargetMs: Int { 80 }
+    static var startTargetMs: Int { 120 }
     static var maxTargetMs: Int { 120 }
     static var maxDepthMs: Int { 400 }
 
@@ -67,6 +68,7 @@ final class PlaybackJitterGate<T> {
             } else if let g = lastGapAt, nowMs - g > 10_000, stats.targetMs > Self.minTargetMs {
                 stats.targetMs = max(Self.minTargetMs, stats.targetMs - 10)
             }
+            if lastGapAt == nil { lastGapAt = nowMs }   // arranque sin huecos: también puede bajar tras 10 s
             starvedAt = nil
             rel.startDelayMs = stats.targetMs
         }

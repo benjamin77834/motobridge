@@ -984,13 +984,13 @@ extension RelaySession: MCSessionDelegate {
         guard let msg = VoiceChannel.unwrap(data) else {
             // Sin cabecera de canal: tratar como audio de grupo crudo.
             if payloadLogCount % 50 == 1 { slog.info("payload SIN cabecera VoiceChannel (\(data.count)b) -> play crudo") }
-            audio.play(data)
+            audio.play(data, source: neighborId)
             return
         }
         if payloadLogCount % 50 == 1 { slog.info("payload tipo=\(msg.type.rawValue) audio=\(msg.audio.count)b") }
         // Audio de grupo → reproducir por las bocinas de la Mac.
         if msg.type == .group {
-            audio.play(msg.audio)
+            audio.play(msg.audio, source: neighborId)
             return
         }
         if msg.type == .presence {

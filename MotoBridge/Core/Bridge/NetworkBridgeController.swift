@@ -1549,7 +1549,7 @@ final class NetworkBridgeController: ObservableObject {
     private func playChanneled(_ data: Data, hops: Int = 0, neighborId: String = "") {
         guard let msg = VoiceChannel.unwrap(data) else {
             // Compatibilidad: si no trae cabecera de canal, tratar como grupo.
-            audioIO.playReceivedAudio(data)
+            audioIO.playReceivedAudio(data, from: neighborId)
             return
         }
         switch msg.type {
@@ -1581,17 +1581,17 @@ final class NetworkBridgeController: ObservableObject {
             return
         case .group:
             noteVoiceActivity()
-            audioIO.playReceivedAudio(msg.audio)
+            audioIO.playReceivedAudio(msg.audio, from: neighborId)
         case .privateWhisper:
             // Solo reproducir si el mensaje privado es para mí (por nombre).
             if msg.targetId == myNameId {
                 noteVoiceActivity()
-                audioIO.playReceivedAudio(msg.audio)
+                audioIO.playReceivedAudio(msg.audio, from: neighborId)
             }
         case .alarm:
             noteVoiceActivity()
             // Emergencia: siempre se reproduce, aunque estés en privado/música.
-            audioIO.playReceivedAudio(msg.audio)
+            audioIO.playReceivedAudio(msg.audio, from: neighborId)
             // Anunciar por voz una sola vez por ráfaga de alarma, diciendo QUIÉN
             // pide ayuda (el targetId trae el id de nombre del emisor).
             let now = Date()
@@ -1629,7 +1629,7 @@ final class NetworkBridgeController: ObservableObject {
                 sendAck()   // confirmar recibo del texto de subgrupo
             } else {
                 noteVoiceActivity()
-                audioIO.playReceivedAudio(msg.audio)
+                audioIO.playReceivedAudio(msg.audio, from: neighborId)
             }
         case .ack:
             // Acuse de recibo de un mensaje que YO envié: marcar entregado.
