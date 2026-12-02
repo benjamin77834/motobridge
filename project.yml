@@ -111,6 +111,7 @@ targets:
       - path: MonoBridgeRelayTests
       - path: MotoBridgeTests/InternetRelayTests.swift
       - path: MonoBridgeRelay/CaptureFraming.swift
+      - path: MonoBridgeRelay/RelayAudio.swift
       - path: MotoBridgeTests/PlaybackJitterGateTests.swift
       - path: MotoBridge/Core/Audio/PlaybackJitterGate.swift
       - path: MotoBridge/Core/Network/MeshRelay.swift
@@ -130,6 +131,7 @@ targets:
       - path: MotoBridge/Core/Audio/OpusCodec.swift
       - path: MotoBridge/Core/Audio/ReceiveDecoder.swift
       - path: MotoBridge/Core/Audio/VoiceActivityGate.swift
+      - path: MotoBridge/Core/Audio/VoiceEnhancer.swift
       - path: MotoBridge/Core/Network/ListenMode.swift
     dependencies:
       - package: Opus

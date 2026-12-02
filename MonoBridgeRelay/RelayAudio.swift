@@ -32,7 +32,8 @@ final class RelayAudio {
 
     /// Un emisor remoto: su propio jitter buffer (mismo PlaybackJitterGate que iOS: colchón de 60–120 ms,
     /// arranque diferido tras un hueco, descarte de lo más viejo si se acumula > 400 ms), su reproductor
-    /// y su conversor de muestreo. Todo se toca con `gateLock` tomado.
+    /// y su conversor de muestreo. El gate y la programación se tocan con `gateLock` tomado; crear,
+    /// adjuntar, arrancar, parar y soltar nodos solo con `lifecycleLock`.
     private final class Source {
         let gate = PlaybackJitterGate<AVAudioPCMBuffer>()
         let node = AVAudioPlayerNode()
@@ -45,6 +46,11 @@ final class RelayAudio {
     private var sources: [String: Source] = [:]
     private static let maxSources = 8
     private let gateLock = NSLock()
+    /// Serializa start/stop y la creación/liberación de fuentes (adjuntar/conectar/play/stop/detach).
+    /// play() llega desde MCSession.callbackQueue, el UDP universal y el transporte de internet.
+    /// Orden de toma: lifecycleLock → gateLock. Nunca se para un nodo con gateLock tomado: stop()
+    /// del nodo espera a sus completion handlers, que toman gateLock.
+    private let lifecycleLock = NSLock()
     private var gateGeneration = 0
     private static func nowMs() -> Int { Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
 
@@ -81,6 +87,7 @@ final class RelayAudio {
     }
 
     func start() throws {
+        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
         guard !isRunning else { return }
 
         // NOTA: en macOS, setVoiceProcessingEnabled suele fallar (error -10875)
@@ -103,25 +110,36 @@ final class RelayAudio {
             self?.handleCaptured(buffer)
         }
 
+        // Crea y conecta mainMixer→salida ANTES de arrancar; si se hace con el motor corriendo el
+        // reproductor queda "disconnected" y play() lanza NSException.
+        _ = engine.mainMixerNode
         engine.prepare()
-        try engine.start()
-        isRunning = true
+        do { try engine.start() } catch {
+            input.removeTap(onBus: 0)
+            throw error
+        }
+        gateLock.lock(); isRunning = true; gateLock.unlock()
         alog.info("engine iniciado OK")
     }
 
     func stop() {
+        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
         guard isRunning else { return }
-        engine.inputNode.removeTap(onBus: 0)
+        // Primero se marca apagado (play() descarta y no programa más) y se para el motor;
+        // después se sueltan los nodos, sin gateLock tomado.
         gateLock.lock()
-        for src in sources.values { removeLocked(src) }
-        sources.removeAll()
+        isRunning = false
         gateGeneration += 1
+        let old = Array(sources.values)
+        sources.removeAll()
+        for src in old { retireLocked(src) }
         gateLock.unlock()
+        engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        for src in old { release(src) }
         captureConverter = nil
         captureRemainder = Data()
         receiveDecoder.reset()
-        isRunning = false
     }
 
     // MARK: - Captura
@@ -179,7 +197,10 @@ final class RelayAudio {
     /// Reproduce un paquete de audio entrante (1 byte de códec + datos: PCM, Opus o ADPCM; otro códec se descarta).
     /// `source` identifica al emisor (vecino de transporte); cada uno tiene su propio jitter buffer.
     func play(_ packet: Data, source: String = "") {
-        guard isRunning else { alog.error("play: engine no corriendo"); return }
+        gateLock.lock()
+        let running = isRunning && engine.isRunning
+        gateLock.unlock()
+        guard running else { return }   // audio apagado o motor parado: se descarta el paquete
         guard packet.count > 1 else { return }
         playCount += 1
         let codecByte = packet[packet.startIndex]
@@ -203,30 +224,52 @@ final class RelayAudio {
         }
         guard status != .error, out.frameLength > 0 else { return }
         gateLock.lock()
-        if src.alive { schedule(src.gate.push(out, nowMs: Self.nowMs()), src: src, generation: gateGeneration) }
+        if src.alive, isRunning { schedule(src.gate.push(out, nowMs: Self.nowMs()), src: src, generation: gateGeneration) }
         gateLock.unlock()
     }
 
     private func sourceFor(_ key: String) -> Source? {
-        gateLock.lock(); defer { gateLock.unlock() }
-        if let s = sources[key] { s.lastUsedMs = Self.nowMs(); return s }
-        guard let fmt = playbackFormat else { return nil }
+        gateLock.lock()
+        if isRunning, let s = sources[key] { s.lastUsedMs = Self.nowMs(); gateLock.unlock(); return s }
+        gateLock.unlock()
+
+        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
+        // AVAudioPlayerNode.play lanza NSException si el motor no corre o el nodo no está conectado:
+        // con el audio apagado no se crean fuentes y el paquete se descarta.
+        guard isRunning, engine.isRunning, let fmt = playbackFormat else { return nil }
+        gateLock.lock()
+        if let s = sources[key] { s.lastUsedMs = Self.nowMs(); gateLock.unlock(); return s }
+        var evicted: Source?
         if sources.count >= Self.maxSources,
            let oldest = sources.min(by: { $0.value.lastUsedMs < $1.value.lastUsedMs }) {
-            removeLocked(oldest.value); sources[oldest.key] = nil
+            retireLocked(oldest.value); sources[oldest.key] = nil; evicted = oldest.value
         }
+        gateLock.unlock()
+        if let evicted { release(evicted) }
         let src = Source(converter: AVAudioConverter(from: networkFormat, to: fmt))
         src.lastUsedMs = Self.nowMs()
         engine.attach(src.node)
         engine.connect(src.node, to: engine.mainMixerNode, format: fmt)
+        guard src.node.engine === engine, engine.isRunning,
+              !engine.outputConnectionPoints(for: src.node, outputBus: 0).isEmpty,
+              !engine.outputConnectionPoints(for: engine.mainMixerNode, outputBus: 0).isEmpty else {
+            if src.node.engine === engine { engine.detach(src.node) }
+            return nil
+        }
         src.node.play()
-        sources[key] = src
+        gateLock.lock(); sources[key] = src; gateLock.unlock()
         return src
     }
 
-    private func removeLocked(_ src: Source) {
+    /// Marca la fuente como muerta (no se programa más en ella). Llamar con gateLock tomado.
+    private func retireLocked(_ src: Source) {
         src.alive = false
         src.gate.reset()
+    }
+
+    /// Para y suelta el nodo. Llamar con lifecycleLock tomado y SIN gateLock.
+    private func release(_ src: Source) {
+        guard src.node.engine === engine else { return }
         src.node.stop()
         engine.detach(src.node)
     }

@@ -12,6 +12,7 @@
 		055BFD08F2161C706CEEBF82 /* HeadsetProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BC43AA54AA55D98781E3B52 /* HeadsetProfile.swift */; };
 		05E47515E99D85A42D3912F3 /* RelayAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8007F93A7156DE233E818E56 /* RelayAudio.swift */; };
 		086D1BD8589253825E26AD82 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2E5ECA0C2029551082D9CA06 /* Assets.xcassets */; };
+		0D3D47E90F44F1CF9F0AB087 /* RelayAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8007F93A7156DE233E818E56 /* RelayAudio.swift */; };
 		0D6F484696892FE2B822ECE6 /* ListenMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 115DFE55B76EA3C35960CBE6 /* ListenMode.swift */; };
 		1135F1D35B1F6B200DAEC67A /* InternetEndpoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9A9CB74D5ABFDA3D35C7342 /* InternetEndpoint.swift */; };
 		114494545DF7964858706D5A /* VoiceActivityGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7999825807616C3DFCF7C45C /* VoiceActivityGate.swift */; };
@@ -68,6 +69,7 @@
 		7D24130E22540C70E52D7195 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5C5059A7A9A5DD05947BACC5 /* Assets.xcassets */; };
 		7EB987D563DF96ADB3415DD6 /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55E6385A12EBE37701B09D39 /* Haptics.swift */; };
 		812A8AAB303C189CBEE8B926 /* WatchRemoteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EBDEDE97283D3270953C592 /* WatchRemoteModel.swift */; };
+		826A7B11C26745666FFCC1CF /* VoiceEnhancer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CC83DDBF5548389BC949696 /* VoiceEnhancer.swift */; };
 		84519ADD8B3C57FFF36FFBEE /* RiderIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F6971EDFC79885C8C655679 /* RiderIdentity.swift */; };
 		86C83A16D31AAEDE271318FC /* AdpcmCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89A028F598CAF3EED36E3CD9 /* AdpcmCodec.swift */; };
 		86CC7A0E19B3112CD76E3E9C /* Opus in Frameworks */ = {isa = PBXBuildFile; productRef = E2375D65A2B3EA72406787C9 /* Opus */; };
@@ -90,6 +92,7 @@
 		A5368E58837BF2A32D982652 /* NetworkBridgeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86AA256260EDF3BC7E654623 /* NetworkBridgeController.swift */; };
 		A8BF4C9B3F31E1637E9B5FE5 /* VoiceEnhancer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CC83DDBF5548389BC949696 /* VoiceEnhancer.swift */; };
 		AA9017A588271F0383AC9A85 /* InternetRelayPacket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 834F8FF3090ABA06490BF1D6 /* InternetRelayPacket.swift */; };
+		AB90229BAB16F39B482D874A /* RelayAudioLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A54D842AFCE47900BDE9741B /* RelayAudioLifecycleTests.swift */; };
 		B1A3C275B88ED8EF5CF3783D /* AudioBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 106FAF4B343CB07D8D4C874A /* AudioBridgeTests.swift */; };
 		B3CDC23FA590734FD10322BC /* ReceiveDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4706264C1BB784E444C9346D /* ReceiveDecoder.swift */; };
 		B570DC84322DDFFC6B7B789E /* PeerCapabilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA818FD4C3ED59E4327853E0 /* PeerCapabilities.swift */; };
@@ -198,6 +201,7 @@
 		9C62488C8C39EC93531E9631 /* AudioIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioIO.swift; sourceTree = "<group>"; };
 		9E30CBE0D99AAA8BB74D3E37 /* CallKitManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallKitManager.swift; sourceTree = "<group>"; };
 		9E4EABE1899E1267E29CDABC /* MonoBridgeRelayTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MonoBridgeRelayTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A54D842AFCE47900BDE9741B /* RelayAudioLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayAudioLifecycleTests.swift; sourceTree = "<group>"; };
 		AC74175DFDB54CE5A4AB3776 /* MultipeerLinkLogicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultipeerLinkLogicTests.swift; sourceTree = "<group>"; };
 		AE1AF3671C8601BF78749DD5 /* DataSaverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataSaverTests.swift; sourceTree = "<group>"; };
 		BF01898A30F24B8F72F05CF7 /* MotoBridgeIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotoBridgeIntents.swift; sourceTree = "<group>"; };
@@ -367,6 +371,7 @@
 			isa = PBXGroup;
 			children = (
 				ECF081CDED4B97F0499B53C6 /* MacInternetTransportTests.swift */,
+				A54D842AFCE47900BDE9741B /* RelayAudioLifecycleTests.swift */,
 			);
 			path = MonoBridgeRelayTests;
 			sourceTree = "<group>";
@@ -858,9 +863,12 @@
 				5469F971828A44687F84C73A /* PlaybackJitterGate.swift in Sources */,
 				1FB2FB3B44DC5DCCB967F03C /* PlaybackJitterGateTests.swift in Sources */,
 				EB18FE8B3D583FFC89E607EB /* ReceiveDecoder.swift in Sources */,
+				0D3D47E90F44F1CF9F0AB087 /* RelayAudio.swift in Sources */,
+				AB90229BAB16F39B482D874A /* RelayAudioLifecycleTests.swift in Sources */,
 				84519ADD8B3C57FFF36FFBEE /* RiderIdentity.swift in Sources */,
 				114494545DF7964858706D5A /* VoiceActivityGate.swift in Sources */,
 				D610FABC6458DB1F3FF05255 /* VoiceChannel.swift in Sources */,
+				826A7B11C26745666FFCC1CF /* VoiceEnhancer.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
