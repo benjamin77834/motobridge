@@ -26,6 +26,7 @@
 		2EED0E9123D26E4607F08104 /* HeadsetProfileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3382095FC969AD381F6C5CEB /* HeadsetProfileTests.swift */; };
 		2F621B630907BABCDB0B2374 /* RelaySession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0830C76A43C6EA7F180FE856 /* RelaySession.swift */; };
 		2F8AB49CA8FC2F34725AD4B1 /* OpusCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC21EBD18C639E527A56D797 /* OpusCodec.swift */; };
+		3419D30F1951D8DC918C0394 /* CaptureFraming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80C7E9F13E6C802A2408F57A /* CaptureFraming.swift */; };
 		355B3034534947CEC2CB0E24 /* HotspotGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B64F83AF419B8308560DDCB /* HotspotGuideView.swift */; };
 		3E0A210A8788C72DC042016E /* WatchCommandHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = C62683AD11BC8D99A0305688 /* WatchCommandHandler.swift */; };
 		400DA349A0C6D3642ECC276F /* AudioTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47FAFD435FA35518B85EB99B /* AudioTransport.swift */; };
@@ -42,6 +43,7 @@
 		5D108085BD59E92751DE0A17 /* ConfirmView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 036F752B59CA465CFD1998E8 /* ConfirmView.swift */; };
 		6465A038E45ADED840FB9BB1 /* RescueSensors.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBF9580AA4ADF0354C618C0C /* RescueSensors.swift */; };
 		663A38D6D9F86591AD0619D2 /* RelayApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5830CE4282DEA1D89F851A0E /* RelayApp.swift */; };
+		673CCE5671FF39E3E478C6B2 /* CaptureFraming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80C7E9F13E6C802A2408F57A /* CaptureFraming.swift */; };
 		6876A29CC800732D3C61530B /* TrailSparkline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75E19ACCE648FF970E174DC5 /* TrailSparkline.swift */; };
 		69FEC27F72BEA16F9EDAED80 /* PeerCapabilitiesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC681D53281EF827A1BECF2C /* PeerCapabilitiesTests.swift */; };
 		6EA3F4C9BE04F70D8039C707 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00398E2CF63EB430C40CA29 /* DashboardView.swift */; };
@@ -156,6 +158,7 @@
 		7EBDEDE97283D3270953C592 /* WatchRemoteModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRemoteModel.swift; sourceTree = "<group>"; };
 		8007F93A7156DE233E818E56 /* RelayAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayAudio.swift; sourceTree = "<group>"; };
 		80AB55036F3E549ABA10A4D7 /* HotspotGuideContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotspotGuideContent.swift; sourceTree = "<group>"; };
+		80C7E9F13E6C802A2408F57A /* CaptureFraming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureFraming.swift; sourceTree = "<group>"; };
 		80CF211F3BDA6713A45C7216 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		834F8FF3090ABA06490BF1D6 /* InternetRelayPacket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InternetRelayPacket.swift; sourceTree = "<group>"; };
 		86AA256260EDF3BC7E654623 /* NetworkBridgeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkBridgeController.swift; sourceTree = "<group>"; };
@@ -199,6 +202,7 @@
 			isa = PBXGroup;
 			children = (
 				3D87CB699F2B1EF3A72E7B0C /* Assets.xcassets */,
+				80C7E9F13E6C802A2408F57A /* CaptureFraming.swift */,
 				500A3DA22CFF9C2552638BF7 /* Info.plist */,
 				6902FEEC7673C8AFCEF20CBC /* MonoBridgeRelay.entitlements */,
 				FC10E228F756A59AB17CCE5A /* RadarView.swift */,
@@ -732,6 +736,7 @@
 			files = (
 				457B287847424C27A805D7E4 /* AudioCodec.swift in Sources */,
 				400DA349A0C6D3642ECC276F /* AudioTransport.swift in Sources */,
+				3419D30F1951D8DC918C0394 /* CaptureFraming.swift in Sources */,
 				FAE98409472D909B303D5316 /* HotspotGuideContent.swift in Sources */,
 				1135F1D35B1F6B200DAEC67A /* InternetEndpoint.swift in Sources */,
 				9A77C09678F5ACA43CC27D37 /* InternetPathSelector.swift in Sources */,
@@ -758,6 +763,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				8B584DB7573391C9C923D7D7 /* AudioTransport.swift in Sources */,
+				673CCE5671FF39E3E478C6B2 /* CaptureFraming.swift in Sources */,
 				1D1AB7B364B755BE0585D789 /* InternetEndpoint.swift in Sources */,
 				8F8F48483C8404CC126D3249 /* InternetPathSelector.swift in Sources */,
 				A229F5BF7B4C06C1DCB30F3D /* InternetRelayPacket.swift in Sources */,

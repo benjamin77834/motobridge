@@ -31,7 +31,7 @@ final class RelayAudio {
 
     /// Jitter buffer acotado para que la latencia no crezca.
     private var pendingPlaybackBuffers = 0
-    private let maxPendingPlaybackBuffers = 6
+    private let maxPendingPlaybackBuffers = 15   // tramas de 20 ms (~300 ms); antes 6 de hasta 100 ms
 
     private let codec: AudioCodec = PCMCodec()
     /// Realce de voz (filtro paso-banda + noise gate), igual que iOS. Limpia el
@@ -89,6 +89,7 @@ final class RelayAudio {
         playerNode.stop()
         engine.stop()
         captureConverter = nil
+        captureRemainder = Data()
         pendingPlaybackBuffers = 0
         isRunning = false
     }
@@ -125,12 +126,18 @@ final class RelayAudio {
             voiceEnhancer.process(ch[0], count: Int(out.frameLength), sampleRate: Self.networkSampleRate)
         }
         guard let data = Self.data(from: out) else { return }
-        guard let payload = codec.encode(data) else { return }
-        var packet = Data([codec.codecId])
-        packet.append(payload)
-        if capCount % 50 == 2 { alog.info("enviando audio \(packet.count) bytes") }
-        onCapturedAudio?(packet)
+        // El tap puede entregar bloques de ~100 ms: se parten en tramas de 20 ms para que
+        // quepan en el relay de internet (≤ 1180 B).
+        for frame in CaptureFraming.splitFrames(pending: &captureRemainder, new: data) {
+            guard let payload = codec.encode(frame) else { continue }
+            var packet = Data([codec.codecId])
+            packet.append(payload)
+            if capCount % 50 == 2 { alog.info("enviando audio \(packet.count) bytes") }
+            onCapturedAudio?(packet)
+        }
     }
+    /// Resto de PCM que no completa una trama de 20 ms; se une al siguiente bloque.
+    private var captureRemainder = Data()
 
     // MARK: - Reproducción
 

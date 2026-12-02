@@ -1226,6 +1226,13 @@ struct NetworkBridgeView: View {
                 Text("Paquetes descartados").foregroundStyle(.secondary)
                 Spacer(); Text("\(controller.packetsDropped)")
             }
+            ForEach(controller.riderAudioStats) { r in
+                HStack {
+                    Text("Audio de \(r.name)").foregroundStyle(.secondary)
+                    Spacer()
+                    Text("local \(r.local) · internet \(r.internet) · dup \(r.duplicates)")
+                }
+            }
             ForEach(multipeerMetrics.entries.prefix(3)) { e in
                 HStack {
                     Text("Conexión con \(e.peer)").foregroundStyle(.secondary)

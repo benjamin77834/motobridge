@@ -19,8 +19,16 @@ class InternetPathSelector(private val clock: () -> Long = System::currentTimeMi
         const val TO_LOCAL_AFTER_MS = 10000L
         const val MEMBER_TTL_MS = 10000L
         const val MAX_ORIGINS = 32
+        /** Un rider "cerca" solo corta internet si de él llegó audio local en ≤ este tiempo. */
+        const val AUDIO_CONFIRM_TTL_MS = 30000L
     }
+    /** Contadores de audio por origen y camino (diagnóstico). */
+    data class AudioStats(val local: Int = 0, val internet: Int = 0, val duplicatesDropped: Int = 0)
     private class Entry {
+        var lastLocalAudio: Long? = null
+        var statLocal = 0
+        var statInternet = 0
+        var statDup = 0
         var lastLocal: Long? = null
         var localSince: Long? = null
         var lastInternet: Long? = null
@@ -42,6 +50,32 @@ class InternetPathSelector(private val clock: () -> Long = System::currentTimeMi
         e.lastLocal = now
     }
 
+    /** Llegó AUDIO local de este origen: refresca la cercanía y confirma que su audio local llega. */
+    @Synchronized
+    fun noteLocalAudio(origin: Int) {
+        noteLocal(origin)
+        val e = entry(origin)
+        e.lastLocalAudio = clock()
+        e.statLocal++
+    }
+    /**
+     * Llegó AUDIO de este origen por el relay. false solo si el mismo origen entregó audio por la red
+     * local en los últimos RULE_R_WINDOW_MS (duplicado real); si no, debe sonar aunque la presencia diga "cerca".
+     */
+    @Synchronized
+    fun acceptInternetAudio(origin: Int): Boolean {
+        val now = clock()
+        val e = entry(origin)
+        e.lastInternet = now
+        val dup = e.lastLocalAudio?.let { now - it <= RULE_R_WINDOW_MS } == true
+        if (dup) e.statDup++ else e.statInternet++
+        return !dup
+    }
+    /** El mismo paquete (originId+packetId) ya había llegado por otro camino. */
+    @Synchronized
+    fun noteDuplicateDropped(origin: Int) { val e = entry(origin); e.lastInternet = clock(); e.statDup++ }
+    @Synchronized
+    fun audioStats(): Map<Int, AudioStats> = entries.mapValues { AudioStats(it.value.statLocal, it.value.statInternet, it.value.statDup) }
     /** Llegó un paquete (presencia o audio) de este origen por el relay. */
     @Synchronized
     fun noteInternet(origin: Int) { entry(origin).lastInternet = clock() }
@@ -69,7 +103,13 @@ class InternetPathSelector(private val clock: () -> Long = System::currentTimeMi
     fun shouldSendInternet(rosterCount: Int): Boolean {
         val members = memberIds(clock())
         if (rosterCount > members.size) return true
-        return members.any { evaluate(it) == Path.INTERNET }
+        val now = clock()
+        return members.any { id ->
+            if (evaluate(id) == Path.INTERNET) return@any true
+            // Cerca por presencia, pero sin audio local confirmado: se sigue mandando por internet.
+            val t = entries[id]?.lastLocalAudio ?: return@any true
+            now - t > AUDIO_CONFIRM_TTL_MS
+        }
     }
 
     @Synchronized

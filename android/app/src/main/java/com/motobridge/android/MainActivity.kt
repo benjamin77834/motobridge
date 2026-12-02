@@ -592,6 +592,10 @@ private fun SettingsControls(controller: BridgeController) {
             if (controller.internetEnabled) {
                 Text("Datos por internet (sesión): ↑ ${formatBytes(controller.internetBytesSent)} · ↓ ${formatBytes(controller.internetBytesReceived)}",
                      fontSize = 11.sp, color = Color.Gray)
+                controller.riderAudioStats.forEach {
+                    Text("Audio de ${it.name}: local ${it.local} · internet ${it.internet} · duplicados ${it.duplicates}",
+                         fontSize = 11.sp, color = Color.Gray)
+                }
                 Text("Solo se usa internet para riders que no están cerca.",
                      fontSize = 11.sp, color = Color.Gray)
             }

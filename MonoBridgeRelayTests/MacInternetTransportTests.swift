@@ -29,3 +29,20 @@ final class MacInternetTransportTests: XCTestCase {
         XCTAssertEqual(t.dataUsage.sent, 0)
     }
 }
+
+/// Un bloque de captura de ~100 ms (1600 muestras = 3200 B) superaba el límite del relay (1180 B).
+final class MacCaptureFramingTests: XCTestCase {
+    func testHundredMillisecondBlockSplitsIntoFramesThatFitRelay() {
+        var pending = Data()
+        let frames = CaptureFraming.splitFrames(pending: &pending, new: Data(count: 3200))
+        XCTAssertEqual(frames.count, 5)
+        XCTAssertTrue(frames.allSatisfy { $0.count + 1 <= InternetTransport.maxDataBytes })
+        XCTAssertTrue(pending.isEmpty)
+    }
+    func testRemainderIsCarriedToNextBlock() {
+        var pending = Data()
+        XCTAssertEqual(CaptureFraming.splitFrames(pending: &pending, new: Data(count: 1000)).count, 1)
+        XCTAssertEqual(pending.count, 360)
+        XCTAssertEqual(CaptureFraming.splitFrames(pending: &pending, new: Data(count: 1000)).count, 2)
+    }
+}

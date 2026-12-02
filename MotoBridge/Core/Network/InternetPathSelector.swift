@@ -19,7 +19,16 @@ final class InternetPathSelector {
     static let memberTTL: TimeInterval = 10
     static let maxOrigins = 32
 
+    /// Un rider "cerca" solo corta el audio por internet si de él llegó audio local en ≤ este tiempo
+    /// (la presencia sola no prueba que su audio llegue por la red local).
+    static let audioConfirmTTL: TimeInterval = 30
+    /// Contadores de audio por origen y camino (diagnóstico).
+    struct AudioStats: Equatable {
+        var local = 0, internet = 0, duplicatesDropped = 0
+    }
     private struct Entry {
+        var lastLocalAudio: Date?
+        var stats = AudioStats()
         var lastLocal: Date?
         var localSince: Date?
         var lastInternet: Date?
@@ -44,6 +53,40 @@ final class InternetPathSelector {
         entries[origin] = e
     }
 
+    /// Llegó AUDIO local de este origen: refresca la cercanía y confirma que su audio local llega.
+    func noteLocalAudio(origin: UInt32) {
+        noteLocal(origin: origin)
+        lock.lock(); defer { lock.unlock() }
+        var e = entry(origin)
+        e.lastLocalAudio = clock()
+        e.stats.local += 1
+        entries[origin] = e
+    }
+    /// Llegó AUDIO de este origen por el relay. Devuelve false solo si el mismo origen entregó audio
+    /// por la red local en los últimos `ruleRWindow` s (duplicado real); si no, el audio debe sonar,
+    /// aunque la presencia local diga "cerca".
+    func acceptInternetAudio(origin: UInt32) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let now = clock()
+        var e = entry(origin)
+        e.lastInternet = now
+        let dup = e.lastLocalAudio.map { now.timeIntervalSince($0) <= Self.ruleRWindow } ?? false
+        if dup { e.stats.duplicatesDropped += 1 } else { e.stats.internet += 1 }
+        entries[origin] = e
+        return !dup
+    }
+    /// El mismo paquete (originId+packetId) ya había llegado por otro camino.
+    func noteDuplicateDropped(origin: UInt32) {
+        lock.lock(); defer { lock.unlock() }
+        var e = entry(origin)
+        e.lastInternet = clock()
+        e.stats.duplicatesDropped += 1
+        entries[origin] = e
+    }
+    func audioStats() -> [UInt32: AudioStats] {
+        lock.lock(); defer { lock.unlock() }
+        return entries.mapValues { $0.stats }
+    }
     /// Llegó un paquete (presencia o audio) de este origen por el relay.
     func noteInternet(origin: UInt32) {
         lock.lock(); defer { lock.unlock() }
@@ -85,7 +128,13 @@ final class InternetPathSelector {
         lock.lock(); defer { lock.unlock() }
         let members = memberIds(clock())
         if rosterCount > members.count { return true }
-        return members.contains { evaluate($0) == .internet }
+        let now = clock()
+        return members.contains { id in
+            if evaluate(id) == .internet { return true }
+            // Cerca por presencia, pero sin audio local confirmado: se sigue mandando por internet.
+            guard let t = entries[id]?.lastLocalAudio else { return true }
+            return now.timeIntervalSince(t) > Self.audioConfirmTTL
+        }
     }
 
     func removeAll() {

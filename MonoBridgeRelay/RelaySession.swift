@@ -315,21 +315,39 @@ final class RelaySession: NSObject, ObservableObject {
         t.onEvent = { [weak self] line in self?.addEvent("[Internet] " + line) }
     }
 
+    /// Audio de voz recibido por la red local con origen conocido (confirma que su audio local llega).
+    private func noteLocalVoice(_ payload: Data, origin: UInt32) {
+        guard origin != mesh.localOriginId, let m = VoiceChannel.unwrap(payload) else { return }
+        switch m.type {
+        case .group, .privateWhisper, .alarm, .subgroup: pathSelector.noteLocalAudio(origin: origin)
+        default: break
+        }
+    }
     /// Paquete llegado por el relay. Nunca se reenvía a la red local (la Mac no hace de puente).
     private func handleInternet(_ data: Data, neighborId: String) {
         guard let origin = UInt32(neighborId.dropFirst(2), radix: 16) else { return }
         pathSelector.noteInternet(origin: origin)   // miembro del grupo de internet
-        // Regla R: si ese rider se oye por la red local, el camino internet se descarta.
-        if pathSelector.isActiveLocal(origin: origin) {
-            DispatchQueue.main.async { self.internetDuplicatesDropped += 1 }
-            return
-        }
         let payload: Data
         if data.first == VoiceChannel.magic {
             payload = data
-        } else if let inc = mesh.processIncoming(data), inc.isNew {
+        } else if let inc = mesh.processIncoming(data) {
+            guard inc.isNew else {
+                pathSelector.noteDuplicateDropped(origin: origin)
+                DispatchQueue.main.async { self.internetDuplicatesDropped += 1 }
+                return
+            }
             payload = inc.payload          // lo de internet nunca se reenvía (sin puente)
         } else {
+            return
+        }
+        // La voz solo se descarta si ese origen entregó AUDIO por la red local hace ≤ 3 s; la presencia
+        // local sola no basta. Presencia/texto duplicados sí se descartan por presencia local.
+        let isVoice: Bool = {
+            guard let m = VoiceChannel.unwrap(payload) else { return true }
+            switch m.type { case .group, .privateWhisper, .alarm, .subgroup: return true; default: return false }
+        }()
+        if isVoice ? !pathSelector.acceptInternetAudio(origin: origin) : pathSelector.isActiveLocal(origin: origin) {
+            DispatchQueue.main.async { self.internetDuplicatesDropped += 1 }
             return
         }
         handlePayload(payload, hops: 0, forward: false, neighborId: neighborId, viaInternet: true)
@@ -787,6 +805,7 @@ final class RelaySession: NSObject, ObservableObject {
             handlePayload(data, hops: 0, universalKey: key, neighborId: key)
         } else if let inc = mesh.processIncoming(data), inc.isNew {
             if inc.origin != mesh.localOriginId { pathSelector.noteLocal(origin: inc.origin) }
+            noteLocalVoice(inc.payload, origin: inc.origin)
             // Desenvuelto para uso local; al lado Multipeer va el paquete de malla
             // con TTL-1 (mismo mecanismo de IDs/TTL que MeshRelay), sin duplicarlo.
             _ = markSeen(inc.payload)
@@ -915,6 +934,7 @@ extension RelaySession: MCSessionDelegate {
         // Envuelto en malla: desenvolver, reproducir y (si procede) relayar.
         if let incoming = mesh.processIncoming(data) {
             if incoming.origin != mesh.localOriginId { pathSelector.noteLocal(origin: incoming.origin) }
+            noteLocalVoice(incoming.payload, origin: incoming.origin)
             // Si el paquete llega de un peer CONECTADO DIRECTO a la Mac, son 0
             // saltos (está pegado), aunque el TTL de malla diga otra cosa. Solo
             // usamos los hops de malla si el emisor NO es un peer directo.

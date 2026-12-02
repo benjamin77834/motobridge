@@ -67,7 +67,7 @@ final class InternetPathSelectorTests: XCTestCase {
     private func beat(_ seconds: Int, origin: UInt32 = 7, local: Bool, internet: Bool = true) {
         var t = 0
         while t < seconds {
-            if local { sel.noteLocal(origin: origin) }
+            if local { sel.noteLocalAudio(origin: origin) }
             if internet { sel.noteInternet(origin: origin) }
             advance(1); t += 1
         }
@@ -85,14 +85,14 @@ final class InternetPathSelectorTests: XCTestCase {
         XCTAssertEqual(sel.path(origin: 7), .internet)
         XCTAssertTrue(sel.shouldSendInternet(rosterCount: 1))
         beat(4, local: true)                       // ya 12 s
-        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        sel.noteLocalAudio(origin: 7); sel.noteInternet(origin: 7)
         XCTAssertEqual(sel.path(origin: 7), .local)
         XCTAssertFalse(sel.shouldSendInternet(rosterCount: 1))   // todos cerca: cero audio
     }
 
     func testLocalLossSwitchesToInternetAfterOneAndAHalfSeconds() {
         beat(12, local: true)
-        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        sel.noteLocalAudio(origin: 7); sel.noteInternet(origin: 7)
         XCTAssertEqual(sel.path(origin: 7), .local)
         advance(1.4); sel.noteInternet(origin: 7)
         XCTAssertFalse(sel.shouldSendInternet(rosterCount: 1))
@@ -103,14 +103,14 @@ final class InternetPathSelectorTests: XCTestCase {
 
     func testGapRestartsTheTenSecondCount() {
         beat(12, local: true)
-        sel.noteLocal(origin: 7)
+        sel.noteLocalAudio(origin: 7)
         advance(5)                                 // hueco > 1.5 s sin evaluar el camino
-        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        sel.noteLocalAudio(origin: 7); sel.noteInternet(origin: 7)
         XCTAssertEqual(sel.path(origin: 7), .internet)
         beat(6, local: true)
         XCTAssertEqual(sel.path(origin: 7), .internet)   // solo ~6 s estables
         beat(6, local: true)
-        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        sel.noteLocalAudio(origin: 7); sel.noteInternet(origin: 7)
         XCTAssertEqual(sel.path(origin: 7), .local)
     }
 
@@ -118,10 +118,10 @@ final class InternetPathSelectorTests: XCTestCase {
     /// para mantener "local" y para no pasar a internet.
     func testLocalAudioAloneRefreshesProximity() {
         beat(12, local: true)
-        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        sel.noteLocalAudio(origin: 7); sel.noteInternet(origin: 7)
         XCTAssertEqual(sel.path(origin: 7), .local)
         for _ in 0..<6 {                           // 6 s sin presencia, solo tramas de audio local
-            advance(1); sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)   // audio local
+            advance(1); sel.noteLocalAudio(origin: 7); sel.noteInternet(origin: 7)   // audio local
         }
         XCTAssertEqual(sel.path(origin: 7), .local)
         XCTAssertFalse(sel.shouldSendInternet(rosterCount: 1))
@@ -137,7 +137,7 @@ final class InternetPathSelectorTests: XCTestCase {
     func testOneFarMemberOpensTheGate() {
         beat(14, origin: 1, local: true)
         beat(0, origin: 2, local: false)
-        sel.noteLocal(origin: 1); sel.noteInternet(origin: 1); sel.noteInternet(origin: 2)
+        sel.noteLocalAudio(origin: 1); sel.noteInternet(origin: 1); sel.noteInternet(origin: 2)
         XCTAssertEqual(sel.path(origin: 1), .local)
         XCTAssertEqual(sel.path(origin: 2), .internet)
         XCTAssertTrue(sel.shouldSendInternet(rosterCount: 2))
@@ -145,7 +145,7 @@ final class InternetPathSelectorTests: XCTestCase {
 
     func testUnknownRosterMemberOpensTheGate() {
         beat(14, local: true)
-        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        sel.noteLocalAudio(origin: 7); sel.noteInternet(origin: 7)
         XCTAssertFalse(sel.shouldSendInternet(rosterCount: 1))
         XCTAssertTrue(sel.shouldSendInternet(rosterCount: 2))   // alguien sin presencia aún
     }
@@ -166,8 +166,71 @@ final class InternetPathSelectorTests: XCTestCase {
         advance(0.2)
         XCTAssertFalse(sel.isActiveLocal(origin: 7))
     }
+
+    /// Escenario del reporte: presencia local llega, audio local no; el audio por internet llega.
+    func testPresenceOnlyNeverDropsInternetAudio() {
+        for _ in 0..<14 { sel.noteLocal(origin: 7); sel.noteInternet(origin: 7); advance(1) }   // solo presencia
+        sel.noteLocal(origin: 7); sel.noteInternet(origin: 7)
+        XCTAssertTrue(sel.isActiveLocal(origin: 7))
+        XCTAssertTrue(sel.acceptInternetAudio(origin: 7))
+        XCTAssertEqual(sel.audioStats()[7], .init(local: 0, internet: 1, duplicatesDropped: 0))
+    }
+    func testRealDuplicateIsDroppedAndCounted() {
+        sel.noteLocalAudio(origin: 7)
+        advance(1)
+        XCTAssertFalse(sel.acceptInternetAudio(origin: 7))
+        advance(3)                                  // el audio local se calló: el de internet suena
+        XCTAssertTrue(sel.acceptInternetAudio(origin: 7))
+        XCTAssertEqual(sel.audioStats()[7], .init(local: 1, internet: 1, duplicatesDropped: 1))
+    }
+    func testPresenceAloneDoesNotCutInternetSending() {
+        for _ in 0..<14 { sel.noteLocal(origin: 9); sel.noteInternet(origin: 9); advance(1) }
+        sel.noteLocal(origin: 9); sel.noteInternet(origin: 9)
+        XCTAssertEqual(sel.path(origin: 9), .local)
+        XCTAssertTrue(sel.shouldSendInternet(rosterCount: 1))   // sin audio local confirmado
+        sel.noteLocalAudio(origin: 9)
+        XCTAssertFalse(sel.shouldSendInternet(rosterCount: 1))
+        advance(31); sel.noteLocal(origin: 9); sel.noteInternet(origin: 9)
+        XCTAssertTrue(sel.shouldSendInternet(rosterCount: 1))   // la confirmación caducó
+    }
 }
 
+#if os(iOS)
+/// Reporte "no los oigo": el iPhone captura bloques de 100 ms (4800 frames a 48 kHz = 1600 muestras a 16 kHz,
+/// ~3200 B de PCM) y el transporte de internet descartaba todo paquete > 1180 B.
+final class CaptureFramingTests: XCTestCase {
+    static let block = Data(repeating: 1, count: 1600 * 2)   // bloque de 100 ms ya a 16 kHz
+
+    func testBlockUnsplitWasOverTheInternetLimit() {
+        var packet = Data([0x00]); packet.append(Self.block)
+        let wrapped = VoiceChannel.wrap(packet, type: .group, targetId: 0)
+        XCTAssertGreaterThan(wrapped.count, InternetTransport.maxDataBytes)   // lo que se descartaba (~3.2 KB)
+    }
+
+    func testSplitFramesFitInternetLimitAndKeepEverySample() {
+        var pending = Data()
+        let frames = AudioIO.splitFrames(pending: &pending, new: Self.block)
+        XCTAssertEqual(frames.count, 5)
+        XCTAssertTrue(frames.allSatisfy { $0.count == 640 })
+        XCTAssertTrue(pending.isEmpty)
+        for f in frames {
+            var packet = Data([0x00]); packet.append(f)
+            let wrapped = VoiceChannel.wrapSubgroup(packet, targets: [1, 2, 3, 4, 5, 6], isText: false)
+            XCTAssertLessThanOrEqual(wrapped.count + 16, InternetTransport.maxDataBytes)   // +16 cabecera de malla
+        }
+    }
+
+    func testRemainderCarriesToNextBlock() {
+        var pending = Data()
+        let odd = Data(repeating: 2, count: 1000)
+        XCTAssertEqual(AudioIO.splitFrames(pending: &pending, new: odd).count, 1)
+        XCTAssertEqual(pending.count, 360)
+        XCTAssertEqual(AudioIO.splitFrames(pending: &pending, new: odd).count, 2)
+        XCTAssertEqual(pending.count, 80)
+    }
+}
+
+#endif
 /// Extremo a extremo contra un relay real. Solo corre con RELAY_HOST, RELAY_PORT y RELAY_GROUP
 /// en el entorno (TEST_RUNNER_RELAY_* con xcodebuild); si no, se omite. Nada se guarda en el repo.
 final class InternetPathE2ETests: XCTestCase {
@@ -246,8 +309,8 @@ final class InternetPathE2ETests: XCTestCase {
         XCTAssertTrue(selector.isMember(origin: bOrigin))
 
         // 1) Presencia local simulada estable (>10 s): cero audio por internet, la presencia sí sale.
-        for _ in 0..<14 { selector.noteLocal(origin: bOrigin); now = now.addingTimeInterval(1); selector.noteInternet(origin: bOrigin) }
-        selector.noteLocal(origin: bOrigin)
+        for _ in 0..<14 { selector.noteLocalAudio(origin: bOrigin); now = now.addingTimeInterval(1); selector.noteInternet(origin: bOrigin) }
+        selector.noteLocalAudio(origin: bOrigin)
         XCTAssertEqual(selector.path(origin: bOrigin), .local)
         for _ in 0..<5 { sendFromA("voz-cerca"); Thread.sleep(forTimeInterval: 0.02) }
         sendFromA("presencia", alwaysSend: true)
@@ -262,4 +325,66 @@ final class InternetPathE2ETests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertEqual(count("voz-lejos"), 5, "con B lejos el audio debe llegar por internet")
     }
+
+#if os(iOS)
+    /// El bloque de 100 ms de un iPhone (3200 B de PCM) llega completo a otro miembro del relay, en tramas de 20 ms.
+    func testHundredMillisecondBlockArrivesInFrames() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let host = env["RELAY_HOST"], let group = env["RELAY_GROUP"],
+              let portText = env["RELAY_PORT"], let port = UInt16(portText) else {
+            throw XCTSkip("Sin RELAY_HOST/RELAY_PORT/RELAY_GROUP")
+        }
+        let lock = NSLock()
+        var received: [Data] = []
+        let queue = DispatchQueue(label: "e2e.b2")
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: .udp)
+        let bReady = expectation(description: "B registrado")
+        bReady.assertForOverFulfill = false
+        func recv() {
+            conn.receiveMessage { data, _, _, err in
+                if let data, let msg = InternetRelayPacket.decode(data) {
+                    switch msg {
+                    case .registerOK: bReady.fulfill()
+                    case .relay(_, _, let d): lock.lock(); received.append(d); lock.unlock()
+                    default: break
+                    }
+                }
+                if err == nil { recv() }
+            }
+        }
+        conn.stateUpdateHandler = { st in
+            if case .ready = st {
+                recv()
+                conn.send(content: InternetRelayPacket.encodeRegister(group: group, uid: "e2e-b2-\(UUID().uuidString.prefix(8))", name: "E2E-B2"),
+                          completion: .contentProcessed { _ in })
+            }
+        }
+        conn.start(queue: queue)
+        wait(for: [bReady], timeout: 10)
+        let a = InternetTransport(host: host, port: port, group: group, originId: 0x0C0C0C0C,
+                                  uid: "e2e-a2-\(UUID().uuidString.prefix(8))", localName: "E2E-A2")
+        let aUp = expectation(description: "A conectado")
+        aUp.assertForOverFulfill = false
+        a.onStateChange = { if $0 == .connected { aUp.fulfill() } }
+        a.start()
+        defer { a.stop(); conn.cancel() }
+        wait(for: [aUp], timeout: 10)
+        // Antes: el bloque entero (> 1180 B) se descartaba en el emisor.
+        var oneBlock = Data([0x00]); oneBlock.append(CaptureFramingTests.block)
+        a.sendAudio(VoiceChannel.wrap(oneBlock, type: .group, targetId: 0))
+        // Ahora: tramas de 20 ms.
+        var pending = Data()
+        for f in AudioIO.splitFrames(pending: &pending, new: CaptureFramingTests.block) {
+            var packet = Data([0x00]); packet.append(f)
+            a.sendAudio(VoiceChannel.wrap(packet, type: .group, targetId: 0))
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        Thread.sleep(forTimeInterval: 1.5)
+        lock.lock(); defer { lock.unlock() }
+        XCTAssertEqual(received.filter { $0.count > InternetTransport.maxDataBytes }.count, 0)
+        XCTAssertEqual(received.count, 5, "las 5 tramas de 20 ms deben llegar; el bloque sin partir no sale")
+        let header = VoiceChannel.wrap(Data(), type: .group, targetId: 0).count
+        XCTAssertEqual(received.reduce(0) { $0 + $1.count - header }, 5 * 641)
+    }
+#endif
 }

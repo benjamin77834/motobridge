@@ -279,6 +279,13 @@ final class NetworkBridgeController: ObservableObject {
     @Published private(set) var internetPeers: [TransportPeer] = []
     /// Paquetes de internet descartados porque ese rider se oye por la red local (regla R).
     @Published private(set) var internetDuplicatesDropped: Int = 0
+    /// Audio recibido por rider y camino (local / internet) y duplicados descartados.
+    struct RiderAudioStats: Identifiable, Equatable {
+        let name: String
+        let local: Int, internet: Int, duplicates: Int
+        var id: String { name }
+    }
+    @Published private(set) var riderAudioStats: [RiderAudioStats] = []
     @Published private(set) var internetStatusText: String = ""
     private var internetCodeInvalid = false
     private var internetApplyWork: DispatchWorkItem?
@@ -354,6 +361,31 @@ final class NetworkBridgeController: ObservableObject {
         }
     }
 
+    /// Voz (grupo, privado, alarma, subgrupo) o audio crudo sin cabecera de canal.
+    static func isVoiceFrame(_ data: Data) -> Bool {
+        guard let m = VoiceChannel.unwrap(data) else { return true }
+        switch m.type {
+        case .group, .privateWhisper, .alarm, .subgroup: return true
+        default: return false
+        }
+    }
+    private let localOriginLock = NSLock()
+    private var localNeighborOrigins: [String: UInt32] = [:]
+    private func noteLocalNeighborOrigin(_ neighborId: String, _ origin: UInt32) {
+        localOriginLock.lock(); localNeighborOrigins[neighborId] = origin; localOriginLock.unlock()
+    }
+    private func localOrigin(of neighborId: String) -> UInt32? {
+        localOriginLock.lock(); defer { localOriginLock.unlock() }
+        return localNeighborOrigins[neighborId]
+    }
+    /// Audio recibido por un camino local: confirma el origen (cabecera de malla, o el origen
+    /// que ese vecino anunció en su presencia).
+    private func noteLocalVoice(_ payload: Data, meshOrigin: UInt32?, neighborId: String) {
+        guard Self.isVoiceFrame(payload) else { return }
+        if let o = meshOrigin ?? localOrigin(of: neighborId), o != mesh.localOriginId {
+            pathSelector.noteLocalAudio(origin: o)
+        }
+    }
     private func setInternetRosterCount(_ n: Int) {
         internetNeighborLock.lock(); internetRosterCount = n; internetNeighborLock.unlock()
     }
@@ -380,6 +412,17 @@ final class NetworkBridgeController: ObservableObject {
             }
             if riderSignals[i].path != label { riderSignals[i].path = label }
         }
+        let st = pathSelector.audioStats()
+        let rows = riderOrigins.compactMap { (name, origin) -> RiderAudioStats? in
+            guard let s = st[origin], s.local + s.internet + s.duplicatesDropped > 0 else { return nil }
+            return RiderAudioStats(name: name, local: s.local, internet: s.internet, duplicates: s.duplicatesDropped)
+        }.sorted { $0.name < $1.name }
+        if rows != riderAudioStats {
+            riderAudioStats = rows
+            for r in rows {
+                log.info(.bridge, "Audio por camino: \(r.name) local=\(r.local) internet=\(r.internet) duplicados=\(r.duplicates)")
+            }
+        }
         let u = internetTransport?.dataUsage ?? (0, 0)
         let sent = internetUsageBase.sent + u.0, received = internetUsageBase.received + u.1
         if internetBytesSent != sent { internetBytesSent = sent }
@@ -400,21 +443,34 @@ final class NetworkBridgeController: ObservableObject {
     private func wireInternetTransport(_ t: InternetTransport) {
         t.onAudioData = { [weak self] data, neighborId in
             guard let self else { return }
-            if let origin = UInt32(neighborId.dropFirst(2), radix: 16) {
-                self.pathSelector.noteInternet(origin: origin)   // miembro del grupo de internet
-                // Regla R: si ese rider se oye por la red local, el camino internet se descarta.
-                if self.pathSelector.isActiveLocal(origin: origin) {
+            let origin = UInt32(neighborId.dropFirst(2), radix: 16)
+            if let origin { self.pathSelector.noteInternet(origin: origin) }   // miembro del grupo de internet
+            var payload = data
+            var hops = 0
+            if self.meshEnabled {
+                // Dedupe por originId+packetId; lo de internet nunca se reenvía (sin puente).
+                guard let incoming = self.mesh.processIncoming(data) else { return }
+                guard incoming.isNew else {
+                    if let origin { self.pathSelector.noteDuplicateDropped(origin: origin) }
                     DispatchQueue.main.async { self.internetDuplicatesDropped += 1 }
                     return
                 }
+                payload = incoming.payload; hops = incoming.hops
             }
-            if self.meshEnabled {
-                // Dedupe por originId+packetId; lo de internet nunca se reenvía (sin puente).
-                guard let incoming = self.mesh.processIncoming(data), incoming.isNew else { return }
-                self.playChanneled(incoming.payload, hops: incoming.hops, neighborId: neighborId)
-            } else {
-                self.playChanneled(data, hops: 0, neighborId: neighborId)
+            if let origin {
+                if Self.isVoiceFrame(payload) {
+                    // La voz solo se descarta si ese origen entregó AUDIO por la red local hace ≤ 3 s.
+                    // Que su presencia llegue por local no basta: sería descartar su único audio.
+                    guard self.pathSelector.acceptInternetAudio(origin: origin) else {
+                        DispatchQueue.main.async { self.internetDuplicatesDropped += 1 }
+                        return
+                    }
+                } else if self.pathSelector.isActiveLocal(origin: origin) {
+                    DispatchQueue.main.async { self.internetDuplicatesDropped += 1 }   // presencia/texto duplicados
+                    return
+                }
             }
+            self.playChanneled(payload, hops: hops, neighborId: neighborId)
         }
         t.onStateChange = { [weak self] s in
             guard let self else { return }
@@ -1383,6 +1439,7 @@ final class NetworkBridgeController: ObservableObject {
                 guard let incoming = self.mesh.processIncoming(data) else { return }
                 // El audio recibido por el camino local también refresca la cercanía de su origen.
                 if incoming.origin != self.mesh.localOriginId { self.pathSelector.noteLocal(origin: incoming.origin) }
+                self.noteLocalVoice(incoming.payload, meshOrigin: incoming.origin, neighborId: neighborId)
                 if incoming.isNew {
                     self.playChanneled(incoming.payload, hops: incoming.hops, neighborId: neighborId)
                 }
@@ -1390,6 +1447,7 @@ final class NetworkBridgeController: ObservableObject {
                     self.transport.sendAudio(relay)
                 }
             } else {
+                self.noteLocalVoice(data, meshOrigin: nil, neighborId: neighborId)
                 self.playChanneled(data, hops: 0, neighborId: neighborId)   // sin mesh = conexión directa
             }
             // En modo puente, reenviar al lado Android lo que llega de los iPhones.
@@ -1453,9 +1511,11 @@ final class NetworkBridgeController: ObservableObject {
             if self.meshEnabled {
                 if let incoming = self.mesh.processIncoming(data) {
                     if incoming.origin != self.mesh.localOriginId { self.pathSelector.noteLocal(origin: incoming.origin) }
+                    self.noteLocalVoice(incoming.payload, meshOrigin: incoming.origin, neighborId: neighborId)
                     if incoming.isNew { self.playChanneled(incoming.payload, hops: incoming.hops, neighborId: neighborId) }
                 }
             } else {
+                self.noteLocalVoice(data, meshOrigin: nil, neighborId: neighborId)
                 self.playChanneled(data, hops: 0, neighborId: neighborId)
             }
             // Reenviar al lado Apple (Multipeer) para que los iPhones lo oigan.
@@ -1503,6 +1563,7 @@ final class NetworkBridgeController: ObservableObject {
                         noteInternetNeighbor(neighborId)
                     } else if let origin = info.originId {
                         pathSelector.noteLocal(origin: origin)   // regla R + histéresis
+                        noteLocalNeighborOrigin(neighborId, origin)
                     }
                     capabilities.update(neighborId: neighborId, parsed: info, direct: hops == 0)
                 }

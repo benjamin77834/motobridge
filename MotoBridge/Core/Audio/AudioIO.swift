@@ -161,6 +161,7 @@ final class AudioIO {
         playerNode.stop()
         engine.stop()
         captureConverter = nil
+        captureRemainder = Data()
         resetPendingBuffers()
         isRunning = false
         log.info(.audioSession, "AudioIO detenido")
@@ -229,12 +230,31 @@ final class AudioIO {
             voiceEnhancer.process(ch[0], count: Int(outBuffer.frameLength), sampleRate: Self.networkSampleRate)
         }
         if let data = Self.data(from: outBuffer) {
-            // Codificar (Opus o PCM) y anteponer 1 byte de códec.
-            guard let payload = codec.encode(data) else { return }
-            var packet = Data([codec.codecId])
-            packet.append(payload)
-            onCapturedAudio?(packet)
+            // El tap puede entregar bloques de hasta 100 ms (4800 frames a 48 kHz). Se parten en
+            // tramas fijas de 20 ms para que cada datagrama quepa en el relay de internet (≤ 1180 B)
+            // y Opus (máx. 60 ms por trama) pueda codificar. Es el mismo tamaño que manda Android.
+            for frame in Self.splitFrames(pending: &captureRemainder, new: data) {
+                // Codificar (Opus o PCM) y anteponer 1 byte de códec.
+                guard let payload = codec.encode(frame) else { continue }
+                var packet = Data([codec.codecId])
+                packet.append(payload)
+                onCapturedAudio?(packet)
+            }
         }
+    }
+    /// Muestras por trama de red (20 ms a 16 kHz) y su tamaño en bytes (PCM Int16).
+    static let frameBytes = 320 * MemoryLayout<Int16>.size
+    /// Resto de PCM que no completa una trama de 20 ms; se une al siguiente bloque.
+    private var captureRemainder = Data()
+    /// Concatena `new` a `pending` y devuelve todas las tramas completas de `frameBytes`.
+    static func splitFrames(pending: inout Data, new: Data, frameBytes: Int = AudioIO.frameBytes) -> [Data] {
+        pending.append(new)
+        var frames: [Data] = []
+        while pending.count >= frameBytes {
+            frames.append(Data(pending.prefix(frameBytes)))
+            pending = Data(pending.dropFirst(frameBytes))
+        }
+        return frames
     }
 
     private let voiceEnhancer = VoiceEnhancer()
@@ -264,7 +284,7 @@ final class AudioIO {
         pendingGeneration += 1
         pendingLock.unlock()
     }
-    private let maxPendingPlaybackBuffers = 6
+    private let maxPendingPlaybackBuffers = 15   // tramas de 20 ms (~300 ms); antes 6 de hasta 100 ms
 
     /// Aplica ganancia digital a un buffer Int16 con recorte suave (clamp) para
     /// evitar saturación que distorsione la voz.

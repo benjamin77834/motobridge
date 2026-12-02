@@ -102,6 +102,7 @@ targets:
     sources:
       - path: MonoBridgeRelayTests
       - path: MotoBridgeTests/InternetRelayTests.swift
+      - path: MonoBridgeRelay/CaptureFraming.swift
       - path: MotoBridge/Core/Network/MeshRelay.swift
       - path: MotoBridge/Core/Network/VoiceChannel.swift
       - path: MotoBridge/Core/Network/PeerCapabilities.swift

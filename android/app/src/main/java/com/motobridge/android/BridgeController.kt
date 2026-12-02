@@ -440,6 +440,23 @@ class BridgeController(context: Context) {
         audio.onLevel = { level -> inputLevel = level }
     }
 
+    /** Voz (grupo, privado, alarma, subgrupo) o audio crudo sin cabecera de canal. */
+    private fun isVoiceFrame(data: ByteArray): Boolean {
+        val m = com.motobridge.android.net.VoiceChannel.unwrap(data) ?: return true
+        return when (m.type) {
+            com.motobridge.android.net.VoiceChannel.GROUP, com.motobridge.android.net.VoiceChannel.PRIVATE,
+            com.motobridge.android.net.VoiceChannel.ALARM, com.motobridge.android.net.VoiceChannel.SUBGROUP -> true
+            else -> false
+        }
+    }
+    /** origen que cada vecino local anunció en su presencia (para atribuir su audio sin malla) */
+    private val localNeighborOrigins = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    /** Audio recibido por un camino local: confirma el origen (cabecera de malla o presencia del vecino). */
+    private fun noteLocalVoice(payload: ByteArray, meshOrigin: Int?, peerId: String) {
+        if (!isVoiceFrame(payload)) return
+        val o = meshOrigin ?: localNeighborOrigins[peerId] ?: return
+        if (o != mesh.localOriginId) pathSelector.noteLocalAudio(o)
+    }
     private fun wire() {
         transport.onAudio = { peerId, packet ->
             if (meshEnabled) {
@@ -447,12 +464,14 @@ class BridgeController(context: Context) {
                 if (inc != null) {
                     // El audio recibido por el camino local también refresca la cercanía de su origen.
                     if (inc.origin != mesh.localOriginId) pathSelector.noteLocal(inc.origin)
+                    noteLocalVoice(inc.payload, inc.origin, peerId)
                     if (inc.isNew) playChanneled(peerId, inc.payload, inc.hops)
                     if (peerName != null && peerName!!.contains(",")) {
                         inc.relay?.let { transport.sendAudio(it, it.size) }
                     }
                 }
             } else {
+                noteLocalVoice(packet, null, peerId)
                 playChanneled(peerId, packet, 0)
             }
         }
@@ -513,6 +532,15 @@ class BridgeController(context: Context) {
             }
             if (sig.path == label) sig else sig.copy(path = label)
         }
+        val stats = pathSelector.audioStats()
+        val rows = riderOrigins.mapNotNull { (name, origin) ->
+            val st = stats[origin] ?: return@mapNotNull null
+            if (st.local + st.internet + st.duplicatesDropped == 0) null else RiderAudioStats(name, st.local, st.internet, st.duplicatesDropped)
+        }.sortedBy { it.name }
+        if (rows != riderAudioStats) {
+            riderAudioStats = rows
+            rows.forEach { android.util.Log.i("BridgeController", "Audio por camino: ${it.name} local=${it.local} internet=${it.internet} duplicados=${it.duplicates}") }
+        }
         val t = internetTransport
         val sent = internetUsageBase.first + (t?.dataSent ?: 0L)
         val received = internetUsageBase.second + (t?.dataReceived ?: 0L)
@@ -545,6 +573,9 @@ class BridgeController(context: Context) {
     var internetPeers by mutableStateOf<List<String>>(emptyList()); private set
     /** Paquetes de internet descartados porque ese rider se oye por la red local. */
     var internetDuplicatesDropped by mutableStateOf(0); private set
+    /** Audio recibido por rider y camino (local / internet) y duplicados descartados. */
+    data class RiderAudioStats(val name: String, val local: Int, val internet: Int, val duplicates: Int)
+    var riderAudioStats by mutableStateOf<List<RiderAudioStats>>(emptyList()); private set
 
     fun updateInternetEnabled(on: Boolean) {
         internetEnabled = on
@@ -635,23 +666,37 @@ class BridgeController(context: Context) {
     }
 
     private fun wireInternetTransport(t: InternetTransport) {
-        t.onAudio = { neighborId, data ->
-            // Regla R: si ese rider se oye por la red local, el camino internet se descarta.
+        t.onAudio = { neighborId, data -> run handle@{
             val origin = neighborId.removePrefix("i:").toLongOrNull(16)?.toInt()
             origin?.let { pathSelector.noteInternet(it) }   // miembro del grupo de internet
-            if (origin != null && pathSelector.isActiveLocal(origin)) {
+            var payload = data
+            var hops = 0
+            var drop = false
+            if (meshEnabled) {
+                // Dedupe por originId+packetId; lo de internet nunca se reenvía (sin puente).
+                val inc = mesh.processIncoming(data)
+                if (inc == null) return@handle
+                if (!inc.isNew) {
+                    origin?.let { pathSelector.noteDuplicateDropped(it) }
+                    uiHandler.post { internetDuplicatesDropped++ }
+                    return@handle
+                }
+                payload = inc.payload; hops = inc.hops
+            }
+            if (origin != null) {
+                if (isVoiceFrame(payload)) {
+                    // La voz solo se descarta si ese origen entregó AUDIO por la red local hace ≤ 3 s.
+                    // Que su presencia llegue por local no basta: sería descartar su único audio.
+                    if (!pathSelector.acceptInternetAudio(origin)) drop = true
+                } else if (pathSelector.isActiveLocal(origin)) drop = true   // presencia/texto duplicados
+            }
+            if (drop) {
                 uiHandler.post { internetDuplicatesDropped++ }
             } else {
                 internetNeighborIds.add(neighborId)
-                if (meshEnabled) {
-                    // Dedupe por originId+packetId; lo de internet nunca se reenvía (sin puente).
-                    val inc = mesh.processIncoming(data)
-                    if (inc != null && inc.isNew) playChanneled(neighborId, inc.payload, inc.hops)
-                } else {
-                    playChanneled(neighborId, data, 0)
-                }
+                playChanneled(neighborId, payload, hops)
             }
-        }
+        } }
         t.onState = { s -> uiHandler.post { internetState = s } }
         t.onLatency = { ms -> uiHandler.post { internetLatencyMs = ms } }
         t.onInvalidGroup = { uiHandler.post { internetCodeInvalid = true } }
@@ -687,7 +732,9 @@ class BridgeController(context: Context) {
                     val info = r.parsed
                     capabilities.update(peerId, info, direct = hops == 0)
                     // Regla R: presencia por la red local marca ese origen como activo local.
-                    if (!peerId.startsWith("i:")) info.originId?.let { pathSelector.noteLocal(it.toInt()) }
+                    if (!peerId.startsWith("i:")) info.originId?.let {
+                        pathSelector.noteLocal(it.toInt()); localNeighborOrigins[peerId] = it.toInt()
+                    }
                     info.originId?.let { riderOrigins[info.name] = it.toInt() }
                     if (info.isLegacy) {
                         val before = legacyPeers.count()
