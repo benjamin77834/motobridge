@@ -29,3 +29,5 @@ node_modules/
 
 # Relay: IDs de AWS locales
 server/relay/deploy/.state.env
+# Portal admin: IDs de AWS locales
+admin-portal/deploy/.state.env

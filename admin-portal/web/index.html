@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Mono Bridge · Admin</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main>
+  <h1>Mono Bridge · Admin</h1>
+
+  <section id="login" hidden>
+    <form id="login-form">
+      <label>Correo <input id="user" type="email" autocomplete="username" required></label>
+      <label>Contraseña <input id="pass" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Entrar</button>
+    </form>
+    <form id="newpass-form" hidden>
+      <p>Primer acceso: define tu propia contraseña (mínimo 12 caracteres).</p>
+      <label>Nueva contraseña <input id="newpass" type="password" autocomplete="new-password" minlength="12" required></label>
+      <button type="submit">Guardar</button>
+    </form>
+    <p id="login-msg" class="msg" role="alert"></p>
+  </section>
+
+  <section id="app" hidden>
+    <div class="bar"><button id="logout" type="button">Salir</button></div>
+    <form id="create-form">
+      <label>Nombre <input id="gname" maxlength="40" required></label>
+      <label>Personas (máx. 6) <input id="gmax" type="number" min="1" max="6" value="6" required></label>
+      <button type="submit">Crear grupo (7 días)</button>
+    </form>
+
+    <div id="created" hidden>
+      <h2>Grupo creado</h2>
+      <p>El NIP solo se muestra ahora. Guárdalo o escanea el QR.</p>
+      <p class="nip" id="nip"></p>
+      <div id="qr"></div>
+      <p class="hint">El QR contiene dos líneas: servidor:puerto y NIP.</p>
+    </div>
+
+    <h2>Activos</h2>
+    <ul id="active" class="list"></ul>
+    <h2>Vencidos o desactivados</h2>
+    <ul id="inactive" class="list"></ul>
+    <p id="app-msg" class="msg" role="alert"></p>
+  </section>
+</main>
+<script src="qrcode.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
