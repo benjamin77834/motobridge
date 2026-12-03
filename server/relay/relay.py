@@ -9,7 +9,9 @@ import asyncio
 import hashlib
 import hmac
 import os
+import json
 import struct
+import subprocess
 import sys
 import time
 
@@ -42,6 +44,11 @@ MAX_PER_GROUP = 6
 MAX_TOTAL = 64
 EXPIRY_S = 30.0
 MIN_CODE_LEN = 16
+RELOAD_S = 60.0
+BLOCK_REJECTS = 5
+BLOCK_WINDOW_S = 600.0
+BLOCK_S = 900.0
+FETCH_TIMEOUT_S = 10
 
 HEADER = bytes([MAGIC, VERSION])
 
@@ -96,6 +103,44 @@ def load_groups(path):
     return codes
 
 
+def parse_groups(json_text):
+    """Parses the secret JSON into a list of group entries. Raises ValueError."""
+    try:
+        data = json.loads(json_text)
+        items = data["groups"]
+        if not isinstance(items, list):
+            raise ValueError("groups is not a list")
+        out = []
+        for g in items:
+            salt, h = g["salt"], g["hash"]
+            if not isinstance(salt, str) or not isinstance(h, str) or not h:
+                raise ValueError("bad salt/hash")
+            out.append({
+                "id": str(g["id"]),
+                "salt": salt,
+                "hash": h.lower(),
+                "max": int(g.get("max", MAX_PER_GROUP)),
+                "expires": float(g["expires"]),
+                "active": g.get("active") is True,
+            })
+        return out
+    except (KeyError, TypeError, AttributeError) as e:
+        raise ValueError("invalid groups json: %s" % type(e).__name__)
+    except ValueError as e:
+        raise ValueError("invalid groups json: %s" % type(e).__name__)
+
+
+def fetch_groups_text():
+    """Reads the secret with the AWS CLI. Raises on any failure."""
+    r = subprocess.run(
+        ["aws", "secretsmanager", "get-secret-value", "--secret-id", os.environ["RELAY_SECRET_ID"],
+         "--region", os.environ.get("AWS_DEFAULT_REGION", "us-east-1"), "--output", "json"],
+        capture_output=True, text=True, timeout=FETCH_TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError("aws cli failed rc=%d" % r.returncode)
+    return json.loads(r.stdout)["SecretString"]
+
+
 def code_tag(code):
     return hashlib.sha256(code.encode("utf-8")).hexdigest()[:4]
 
@@ -117,7 +162,8 @@ class Bucket:
 
 
 class Member:
-    def __init__(self, group, uid, name, addr, now):
+    def __init__(self, group, uid, name, addr, now, cap=MAX_PER_GROUP):
+        self.cap = cap
         self.group = group
         self.uid = uid
         self.name = name
@@ -129,8 +175,13 @@ class Member:
 class RelayState:
     """Pure logic. handle() returns a list of (datagram, addr) to send."""
 
-    def __init__(self, codes=None, clock=time.monotonic, log=None):
+    def __init__(self, codes=None, clock=time.monotonic, log=None, entries=None, wall=time.time, block_ips=False):
+        self.block_ips = block_ips
         self.clock = clock
+        self.wall = wall
+        self.entries = list(entries or [])
+        self.ip_block = {}  # ip -> blocked until (clock)
+        self.ip_badgroup = {}  # ip -> REJECT 1 timestamps
         self.log = log or (lambda msg: None)
         self.codes = list(codes or [])
         self.members = {}  # (group_tag, uid) -> Member
@@ -143,13 +194,28 @@ class RelayState:
     def set_codes(self, codes):
         self.codes = list(codes)
 
+    def set_entries(self, entries):
+        self.entries = list(entries)
+
     def _match_group(self, group):
+        """Returns (group key, log tag, cap) or None."""
         found = None
         gb = group.encode("utf-8")
         for c in self.codes:  # no early exit: constant-ish time
             if hmac.compare_digest(gb, c.encode("utf-8")):
-                found = c
+                found = (self._gkey(c), code_tag(c), MAX_PER_GROUP)
+        now = self.wall()
+        for e in self.entries:
+            digest = hashlib.sha256((e["salt"] + group).encode("utf-8")).hexdigest()
+            if hmac.compare_digest(digest.encode(), e["hash"].encode()) and e["active"] and now < e["expires"]:
+                found = (e["hash"], code_tag(e["id"]), max(1, min(e["max"], MAX_PER_GROUP)))
         return found
+
+    def _valid_keys(self):
+        keys = {self._gkey(c) for c in self.codes}
+        now = self.wall()
+        keys |= {e["hash"] for e in self.entries if e["active"] and now < e["expires"]}
+        return keys
 
     @staticmethod
     def _gkey(code):
@@ -222,6 +288,8 @@ class RelayState:
         return []
 
     def _register(self, payload, addr, now):
+        if self.block_ips and self.ip_block.get(addr[0], 0.0) > now:
+            return []
         if not self._window_ok(self.ip_register, addr[0], REGISTER_PER_MIN, now):
             self.stats["dropped_rate"] += 1
             return self._reject(addr, R_RATE, now)
@@ -230,20 +298,27 @@ class RelayState:
         if parsed is None:
             return self._reject(addr, R_MALFORMED, now)
         group, uid, name = parsed
-        code = self._match_group(group)
-        if code is None:
+        match = self._match_group(group)
+        if match is None:
+            lst = [t for t in self.ip_badgroup.get(addr[0], []) if now - t < BLOCK_WINDOW_S]
+            lst.append(now)
+            self.ip_badgroup[addr[0]] = lst
+            if self.block_ips and len(lst) >= BLOCK_REJECTS:
+                self.ip_block[addr[0]] = now + BLOCK_S
+                del self.ip_badgroup[addr[0]]
+                self.log("block ip=%s" % addr[0])
             self.log("reject bad-group addr=%s:%d" % addr)
             return self._reject(addr, R_BAD_GROUP, now)
-        gk = self._gkey(code)
+        gk, tag, cap = match
         key = (gk, uid)
         m = self.members.get(key)
         joined = m is None
         if joined:
-            if sum(1 for x in self.members.values() if x.group == gk) >= MAX_PER_GROUP:
+            if sum(1 for x in self.members.values() if x.group == gk) >= cap:
                 return self._reject(addr, R_FULL, now)
             if len(self.members) >= MAX_TOTAL:
                 return self._reject(addr, R_FULL, now)
-            m = Member(gk, uid, name, addr, now)
+            m = Member(gk, uid, name, addr, now, cap)
             self.members[key] = m
         else:
             if self.by_addr.get(m.addr) is m and m.addr != addr:
@@ -258,7 +333,7 @@ class RelayState:
         self.by_addr[addr] = m
         count = sum(1 for x in self.members.values() if x.group == gk)
         self.log("%s group=%s name=%r addr=%s:%d members=%d" % (
-            "join" if joined else "re-register", code_tag(code), name, addr[0], addr[1], count))
+            "join" if joined else "re-register", tag, name, addr[0], addr[1], count))
         out = [(_hdr(T_REGISTER_OK) + bytes([count]), addr)]
         if joined:
             out += self._roster_msgs(gk, exclude=m)
@@ -269,18 +344,25 @@ class RelayState:
         now = self.clock()
         out = []
         groups = set()
+        valid = self._valid_keys()
         for m in list(self.members.values()):
-            if now - m.last > EXPIRY_S:
+            if m.group not in valid:
+                self._remove(m)
+                groups.add(m.group)
+                self.log("expire group-invalid name=%r addr=%s:%d" % (m.name, m.addr[0], m.addr[1]))
+            elif now - m.last > EXPIRY_S:
                 self._remove(m)
                 groups.add(m.group)
                 self.log("expire name=%r addr=%s:%d" % (m.name, m.addr[0], m.addr[1]))
         for g in groups:
             out += self._roster_msgs(g)
-        for table in (self.ip_register, self.ip_reject):
+        for table, win in ((self.ip_register, 60.0), (self.ip_reject, 60.0), (self.ip_badgroup, BLOCK_WINDOW_S)):
             for ip in list(table):
-                table[ip] = [t for t in table[ip] if now - t < 60.0]
+                table[ip] = [t for t in table[ip] if now - t < win]
                 if not table[ip]:
                     del table[ip]
+        for ip in [i for i, u in self.ip_block.items() if u <= now]:
+            del self.ip_block[ip]
         return out
 
 
@@ -307,10 +389,23 @@ def log(msg):
     print(time.strftime("%Y-%m-%dT%H:%M:%S ") + msg, flush=True)
 
 
+async def refresh_entries(state, log):
+    """Fetches and applies the secret; on any failure keeps the last valid list."""
+    try:
+        text = await asyncio.get_running_loop().run_in_executor(None, fetch_groups_text)
+        entries = parse_groups(text)
+    except Exception as e:
+        log("groups secret reload failed: %s" % type(e).__name__)
+        return False
+    state.set_entries(entries)
+    log("groups loaded from secret: %d" % len(entries))
+    return True
+
+
 async def main():
     port = int(os.environ.get("RELAY_PORT", "47800"))
     path = os.environ.get("RELAY_GROUPS_FILE", "/etc/monobridge-relay/groups.conf")
-    state = RelayState(log=log)
+    state = RelayState(log=log, block_ips=True)
 
     mtime = None
 
@@ -330,8 +425,18 @@ async def main():
             mtime = mt
             log("groups loaded: %d (tags %s)" % (len(codes), ",".join(code_tag(c) for c in codes)))
 
-    reload()
     loop = asyncio.get_running_loop()
+    use_secret = bool(os.environ.get("RELAY_SECRET_ID"))
+    last_fetch = None
+
+    async def refresh_secret():
+        await refresh_entries(state, log)
+
+    if use_secret:
+        await refresh_secret()
+        last_fetch = time.monotonic()
+    else:
+        reload()
     proto = RelayProtocol(state)
     await loop.create_datagram_endpoint(lambda: proto, local_addr=("0.0.0.0", port))
     log("relay listening on udp/%d" % port)
@@ -339,7 +444,12 @@ async def main():
     while True:
         await asyncio.sleep(5)
         tick += 1
-        reload()
+        if use_secret:
+            if time.monotonic() - last_fetch >= RELOAD_S:
+                last_fetch = time.monotonic()
+                await refresh_secret()
+        else:
+            reload()
         proto.send_all(state.expire())
         if tick % 12 == 0:
             log("stats members=%d %s" % (len(state.members), " ".join(

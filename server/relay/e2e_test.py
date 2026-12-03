@@ -48,9 +48,17 @@ def main():
         rr = bad.register(timeout=4)
         c3 = rr == ("reject", 1)
         print("3 invalid code rejected:", "OK" if c3 else "FAIL (%r)" % (rr,))
+        others = [Client(host, port, group, "E2E-%d" % i, "e2e-uid-%d" % i) for i in range(4)]
+        full = all(c.register()[0] == "ok" for c in others)
+        seventh = Client(host, port, group, "E2E-7", "e2e-uid-7")
+        r7 = seventh.register(timeout=4)
+        c4 = full and r7 == ("reject", 3)
+        print("4 seventh member rejected (FULL):", "OK" if c4 else "FAIL (%r)" % (r7,))
+        for c in others:
+            c.bye()
         a.bye()
         b.bye()
-        ok = c1 and c2 and c3
+        ok = c1 and c2 and c3 and c4
     finally:
         if proc:
             proc.terminate()
