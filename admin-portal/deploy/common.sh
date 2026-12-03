@@ -1,6 +1,6 @@
 # Shared settings. Sourced by the other scripts. Mismo estilo que server/relay/deploy/common.sh.
 export AWS_PAGER=""
-REGION="${REGION:-mx-central-1}"            # secreto, Lambda, API y Cognito (misma region que el relay)
+REGION="${REGION:-us-east-1}"            # secreto, Lambda, API y Cognito (Amplify no existe en mx-central-1; el relay lee cruzando region)
 AMPLIFY_REGION="${AMPLIFY_REGION:-us-east-1}" # Amplify Hosting; cambiar si hay soporte en mx-central-1
 export AWS_DEFAULT_REGION="$REGION"
 TAG_KEY="Project"

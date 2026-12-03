@@ -8,6 +8,8 @@ User=relay
 Group=relay
 Environment=RELAY_PORT=47800
 Environment=RELAY_GROUPS_FILE=/etc/monobridge-relay/groups.conf
+Environment=RELAY_SECRET_ID=__SECRET_ARN__
+Environment=AWS_DEFAULT_REGION=us-east-1
 ExecStart=/usr/bin/python3 /opt/monobridge-relay/relay.py
 Restart=always
 RestartSec=2

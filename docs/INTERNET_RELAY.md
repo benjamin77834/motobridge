@@ -6,7 +6,8 @@ Prueba pequeña para 2 a 6 personas lejos una de otra. Un servidor de reenvío e
 - Instancia EC2 `t4g.nano` (Amazon Linux 2023 arm64) con Elastic IP, encendida siempre.
 - Servicio systemd `monobridge-relay` (Python 3 stdlib, usuario `relay` sin shell, `Restart=always`).
 - Security group: solo UDP 47800 abierto a internet y SSH (22/tcp) a una sola IP /32 (la del operador al aprovisionar).
-- Los códigos de grupo válidos están en `/etc/monobridge-relay/groups.conf` **en el servidor** (no en el repo). Se recarga solo cuando cambia el archivo.
+- Los grupos válidos viven en AWS Secrets Manager (us-east-1), solo como sal + hash SHA-256, con vigencia de 7 días, tope de 6 miembros y activo/inactivo. Se administran desde el portal ([ADMIN_PORTAL.md](ADMIN_PORTAL.md)). El relay los lee cada 60 s con el rol de instancia `monobridge-relay-instance` (solo `GetSecretValue` sobre ese secreto). Si falla la lectura conserva la última lista válida; con lista vacía rechaza todo. Tras 5 rechazos de una IP en 10 min se ignora esa IP 15 min.
+- `/etc/monobridge-relay/groups.conf` ya no se usa en el servicio (queda como respaldo del grupo migrado; borrarlo cuando ya no haga falta).
 - Todo lleva el tag `Project=monobridge-prueba`.
 
 ## Protocolo cliente ↔ relay
@@ -48,8 +49,8 @@ Los comandos usan la región `mx-central-1`. Los IDs están en `server/relay/dep
 - **Estado:** `ssh ... 'systemctl is-active monobridge-relay'`
 - **Reiniciar servicio:** `ssh ... 'sudo systemctl restart monobridge-relay'`
 - **Reiniciar la instancia:** `aws ec2 reboot-instances --region mx-central-1 --instance-ids <id>`. El servicio arranca solo.
-- **Ver el código de grupo:** `ssh ... 'sudo cat /etc/monobridge-relay/groups.conf'`
-- **Rotar el código:** editar ese archivo por SSH (una línea por código, mínimo 16 caracteres). Se recarga en ≤ 10 s. Los riders conectados con el código viejo quedan expulsados al expirar.
+- **Crear, renovar o desactivar grupos:** desde el portal (docs/ADMIN_PORTAL.md). Los cambios llegan al relay en ≤ 60 s y expulsan a los miembros de grupos vencidos o desactivados.
+- **Migrar un código viejo de `groups.conf` al secreto:** `server/relay/deploy/migrate_groups.py` (guarda solo hash, vigencia 7 días, no imprime el código).
 - **Apagar:** `aws ec2 stop-instances --region mx-central-1 --instance-ids <id>`. Con la instancia detenida el Elastic IP sigue cobrando (IPv4 pública) y el disco también. Para volver: `start-instances`; la IP se conserva.
 
 ### Borrar todo
@@ -65,7 +66,7 @@ aws ec2 delete-key-pair --region mx-central-1 --key-name monkey2             # s
 El archivo `.pem` local no se toca.
 
 ## Costo estimado
-Aproximadamente 8 USD al mes: instancia ~3.0, IPv4 pública ~3.7, disco EBS ~0.7. El tráfico de una prueba de 2 personas es despreciable.
+Aproximadamente 8 USD al mes (más el portal, ver ADMIN_PORTAL.md): instancia ~3.0, IPv4 pública ~3.7, disco EBS ~0.7. El tráfico de una prueba de 2 personas es despreciable.
 
 ## Límites
 - **Sin cifrado de extremo a extremo.** El relay ve el audio en claro y el tráfico viaja sin cifrar. El spec `audio-encryption` lo cubre después.

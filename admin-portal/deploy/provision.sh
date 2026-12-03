@@ -47,7 +47,7 @@ if [ -z "${POOL_ID:-}" ]; then
   aws cognito-idp create-user-pool --pool-name "$POOL_NAME" \
     --admin-create-user-config AllowAdminCreateUserOnly=true \
     --username-attributes email --auto-verified-attributes email \
-    --mfa-configuration OPTIONAL \
+    --mfa-configuration OFF \
     --policies 'PasswordPolicy={MinimumLength=12,RequireUppercase=true,RequireLowercase=true,RequireNumbers=true,RequireSymbols=false,TemporaryPasswordValidityDays=7}' \
     --user-pool-tags "$TAG_KEY=$TAG_VALUE" \
     --query UserPool.Id --output text > "$TMP/o" 2> "$ERR" || die_unauthorized "$ERR"

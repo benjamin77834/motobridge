@@ -3,6 +3,10 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Sin publicar]
+### Portal de administración de grupos
+- Portal `https://admin.monkeyfon.com` (Amplify, Cognito con un solo admin sin registro público, API Gateway + Lambda) para crear grupos con NIP aleatorio de 10 caracteres, vigencia de 7 días, tope de 6 miembros, renovar y desactivar. Guía: `docs/ADMIN_PORTAL.md`.
+- El relay lee los grupos de AWS Secrets Manager (sal + hash, nunca el NIP), recarga cada 60 s, expulsa miembros de grupos vencidos o desactivados y bloquea 15 min una IP tras 5 rechazos. Rol de instancia con permiso solo sobre ese secreto. El grupo anterior se migró con vigencia de 7 días.
+- Pendiente: escaneo del QR en las apps.
 ### Códecs, ADPCM y ahorro de datos
 - Nuevo códec **ADPCM IMA** (`0x02`, 164 B por trama de 20 ms frente a 640 B de PCM) en iOS, Android y Mac, con tramas autocontenidas. Selector de códec en Ajustes (Sin comprimir / Opus / ADPCM, persistido, PCM por defecto) que sustituye al interruptor de Opus. Las apps anteriores no entienden `0x02` (PROTOCOL.md).
 - Correcciones de "con Opus luego no se oye": la Mac ya decodifica Opus (antes descartaba todo paquete no PCM); Android ya no envía PCM marcado como Opus, configura el decodificador Opus con OpusHead y descarta la salida de configuración del codificador; un decodificador Opus por emisor (antes uno compartido sin candado entre emisores y caminos); la elección de códec se guarda al cerrar la app; un byte de códec desconocido se descarta en vez de reproducirse como PCM.
