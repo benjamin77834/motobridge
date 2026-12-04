@@ -200,3 +200,78 @@ final class BridgeLoopTests: XCTestCase {
         XCTAssertTrue(LocalNetworkTransport.describeFirstPacket(presence("Benja", origin: 1)).contains("presence"))
     }
 }
+/// Audio sin malla (sin ID por paquete): tramas de silencio idénticas no son duplicados (log build 31: local 0-1/s, huecos).
+final class AudioDedupeTests: XCTestCase {
+    private func frame(_ seq: Int?) -> Data {
+        // seq nil = silencio idéntico (códec PCM + ceros)
+        let body = seq.map { Data([0, UInt8($0 & 0xff), UInt8(($0 >> 8) & 0xff)]) + Data(repeating: 1, count: 20) } ?? (Data([0]) + Data(count: 640))
+        return VoiceChannel.wrap(body, type: .group, targetId: 0)
+    }
+    /// Emisor manda 50 tramas/s por Multipeer y por UDP (copia 3 ms después). Devuelve entregadas y descartadas.
+    private func run(identical: Bool, seconds: Int = 3) -> (played: Int, dropped: Int) {
+        var t: TimeInterval = 0
+        let p = BridgeRelayPolicy(now: { t }, localName: { "Benja" }, localOriginId: { 1 })
+        var played = 0, dropped = 0
+        for i in 0..<(50 * seconds) {
+            t = Double(i) * 0.02
+            let f = frame(identical ? nil : i)
+            for (link, dt) in [(BridgeRelayPolicy.Link.primary, 0.0), (.gateway, 0.003)] {
+                t = Double(i) * 0.02 + dt
+                switch p.inbound(f, senderName: "Ipbenja", otherSideNames: ["Ipbenja"], link: link) {
+                case .drop: dropped += 1
+                default: played += 1
+                }
+            }
+        }
+        return (played, dropped)
+    }
+    func testDistinctFramesOverTwoPathsPlayOncePerFrame() {
+        let r = run(identical: false)
+        XCTAssertEqual(r.played, 150)    // 50/s
+        XCTAssertEqual(r.dropped, 150)   // la copia del otro camino
+    }
+    func testIdenticalSilenceFramesAreNotCollapsedToOnePerSecond() {
+        let r = run(identical: true)
+        XCTAssertEqual(r.played, 150, "el silencio idéntico por el mismo camino debe reproducirse 50/s")
+        XCTAssertEqual(r.dropped, 150)
+    }
+    func testSameLinkRepeatOfNonAudioStillDropped() {
+        let p = BridgeRelayPolicy(now: { 0 }, localName: { "Benja" }, localOriginId: { 1 })
+        let text = VoiceChannel.wrap(Data("hola".utf8), type: .text, targetId: 0)
+        XCTAssertNotEqual(p.inbound(text, senderName: "x", otherSideNames: ["y"], link: .primary), .drop)
+        XCTAssertEqual(p.inbound(text, senderName: "x", otherSideNames: ["y"], link: .primary), .drop)
+    }
+    func testOwnEchoOfAudioIsStillDropped() {
+        let p = BridgeRelayPolicy(now: { 0 }, localName: { "Benja" }, localOriginId: { 1 })
+        let f = frame(nil)
+        p.noteSent(f)
+        XCTAssertEqual(p.inbound(f, senderName: "x", otherSideNames: ["y"], link: .primary), .drop)
+        XCTAssertEqual(p.inbound(f, senderName: "x", otherSideNames: ["y"], link: .gateway), .drop)
+    }
+    /// Un iPad con build 30 reenvía cada paquete por el otro camino: copias repetidas por OTRO camino se descartan.
+    func testOldPeerReforwardingOnOtherPathIsDropped() {
+        var t: TimeInterval = 0
+        let p = BridgeRelayPolicy(now: { t }, localName: { "Benja" }, localOriginId: { 1 })
+        let f = frame(7)
+        XCTAssertNotEqual(p.inbound(f, senderName: "Ipbenja", otherSideNames: ["Ipbenja"], link: .primary), .drop)
+        for k in 1...5 { t = Double(k) * 0.01; XCTAssertEqual(p.inbound(f, senderName: "Ipbenja", otherSideNames: ["Ipbenja"], link: .gateway), .drop) }
+    }
+}
+/// Selector de camino: con la política arreglada llega audio local continuo y el de internet se descarta como duplicado.
+final class PathSelectorPlaybackTests: XCTestCase {
+    func testLocalFlowingDropsInternetCopiesOnlyWhileLocalPlays() {
+        var now = Date(timeIntervalSince1970: 1000)
+        let s = InternetPathSelector(clock: { now })
+        var internetPlayed = 0
+        for i in 0..<150 {   // 3 s a 50/s, local + internet
+            now = Date(timeIntervalSince1970: 1000 + Double(i) * 0.02)
+            s.noteLocalAudio(origin: 5)
+            if s.acceptInternetAudio(origin: 5) { internetPlayed += 1 }
+        }
+        let st = s.audioStats()[5]!
+        XCTAssertEqual(st.local, 150); XCTAssertEqual(st.duplicatesDropped, 150); XCTAssertEqual(internetPlayed, 0)
+        // Sin audio local por más de 3 s, internet suena otra vez.
+        now = now.addingTimeInterval(3.5)
+        XCTAssertTrue(s.acceptInternetAudio(origin: 5))
+    }
+}

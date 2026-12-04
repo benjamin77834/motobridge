@@ -13,6 +13,25 @@ import AVFoundation
 ///
 /// El provider notifica cuándo activar/desactivar la AVAudioSession mediante
 /// callbacks, para que el motor de audio arranque en el momento correcto.
+/// Recuerda que CallKit no sirve en este dispositivo/build para no reintentarlo en cada inicio.
+/// Código 1 (`CXErrorCodeRequestTransactionError.unentitled`): la app no tiene permiso de CallKit; no cambia
+/// hasta instalar otra build, así que se guarda por número de build (una build nueva reintenta una vez).
+/// Otros errores (p. ej. una llamada ya en curso) son transitorios: solo se salta CallKit esa vez.
+enum CallKitAvailability {
+    static let defaultsKey = "callKitUnavailableBuild"
+    static let unentitledCode = 1
+    static var currentBuild: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0" }
+    static func isBlocked(defaults: UserDefaults = .standard, build: String = currentBuild) -> Bool {
+        defaults.string(forKey: defaultsKey) == build
+    }
+    /// Devuelve true si el fallo es permanente y quedó guardado.
+    @discardableResult
+    static func noteStartFailure(code: Int, defaults: UserDefaults = .standard, build: String = currentBuild) -> Bool {
+        guard code == unentitledCode else { return false }
+        defaults.set(build, forKey: defaultsKey)
+        return true
+    }
+}
 final class CallKitManager: NSObject {
 
     static let shared = CallKitManager()
@@ -27,6 +46,8 @@ final class CallKitManager: NSObject {
     var onDeactivateAudio: (() -> Void)?
     /// El usuario terminó la llamada desde la UI de iOS (colgar).
     var onEndedByUser: (() -> Void)?
+    /// El sistema rechazó iniciar la llamada (código de error de CallKit). No habrá `onActivateAudio`.
+    var onStartFailed: ((Int) -> Void)?
 
     private let log = Logger.shared
 
@@ -54,6 +75,7 @@ final class CallKitManager: NSObject {
                 if self?.currentCallID == id { self?.currentCallID = nil }
                 let code = (error as NSError).code
                 self?.log.error(.bridge, "CallKit start error (código \(code); 1 = la app no tiene permiso de CallKit en este dispositivo): \(error.localizedDescription)")
+                self?.onStartFailed?(code)
             } else {
                 self?.log.info(.bridge, "CallKit: llamada iniciada (\(peerName))")
                 // Reportar conectada de inmediato (el bridge no "suena").

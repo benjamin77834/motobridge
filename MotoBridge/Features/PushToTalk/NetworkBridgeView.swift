@@ -770,6 +770,9 @@ struct NetworkBridgeView: View {
             }
             .tint(.blue)
             .disabled(controller.autoMusicMode)
+            if let notice = controller.callKitNotice {
+                Text(notice).font(.caption).foregroundStyle(.orange)
+            }
             Text("Recomendado (activado). iOS trata el bridge como una llamada real: así los comandos de voz de Siri siguen funcionando aunque estés conectado, y se activa el micrófono de intercoms como el FreedConn. No compatible con 'no interrumpir música'. Si el bridge está activo, se reinicia solo al cambiarlo.")
                 .font(.caption).foregroundStyle(.secondary)
         }

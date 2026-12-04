@@ -13,6 +13,19 @@ import UserNotifications
 ///
 /// Este es el prototipo de la Alternativa A del FEASIBILITY_REPORT, validado
 /// hoy entre iPhone y iPad; en moto, cada teléfono se conectaría a su intercom.
+/// Qué hacer con el audio al apagar el modo walkie (decisión pura, probada en AudioBridgeTests).
+struct WalkieExitPlan: Equatable {
+    /// Volver a intercom: sesión de cascos y micrófono abierto (`setTransmitting(true)`).
+    let reopenMic: Bool
+    /// Reiniciar el engine (sigue ligado a la ruta del altavoz) en vez de solo arrancarlo.
+    let restartEngine: Bool
+    static func decide(outputTarget: NetworkBridgeController.OutputTarget, engineRunning: Bool) -> WalkieExitPlan {
+        outputTarget == .speakers
+            ? WalkieExitPlan(reopenMic: false, restartEngine: false)
+            : WalkieExitPlan(reopenMic: true, restartEngine: engineRunning)
+    }
+}
+
 final class NetworkBridgeController: ObservableObject {
 
     /// Instancia compartida, para que los App Intents (Siri) puedan controlar
@@ -107,7 +120,8 @@ final class NetworkBridgeController: ObservableObject {
         let mine = fromPrimary ? primaryNeighborNames : gatewayNeighborNames
         let other = fromPrimary ? gatewayNeighborNames : primaryNeighborNames
         bridgeNamesLock.unlock()
-        let v = bridgePolicy.inbound(data, senderName: mine[neighborId] ?? neighborId, otherSideNames: Set(other.values))
+        let v = bridgePolicy.inbound(data, senderName: mine[neighborId] ?? neighborId, otherSideNames: Set(other.values),
+                                     link: fromPrimary ? .primary : .gateway)
         if v == .drop, let alert = heartbeatLog.noteDropped(at: ProcessInfo.processInfo.systemUptime) {
             log.warning(.bridge, alert)
         }
@@ -634,6 +648,22 @@ final class NetworkBridgeController: ObservableObject {
         }
     }
 
+    /// CallKit falló en este dispositivo (permiso denegado, o error de esta sesión): la app trabaja sin modo
+    /// llamada y no lo reintenta (el permiso no cambia dentro de una misma build). El interruptor no se toca.
+    private var callKitFailedThisSession = false
+    private var callKitBlocked: Bool { callKitFailedThisSession || CallKitAvailability.isBlocked() }
+    /// Modo llamada realmente en uso: preferencia del usuario y CallKit disponible.
+    private var callKitActive: Bool { useCallKit && !callKitBlocked }
+    /// Aviso visible cuando CallKit no está disponible (nil = sin aviso).
+    @Published private(set) var callKitNotice: String?
+    private func handleCallKitStartFailure(code: Int) {
+        callKitFailedThisSession = true
+        let permanent = CallKitAvailability.noteStartFailure(code: code)
+        log.warning(.bridge, "CallKit no disponible (código \(code)\(permanent ? ", se recuerda para esta build" : "")): el bridge sigue sin modo llamada")
+        DispatchQueue.main.async { self.callKitNotice = "Modo llamada no disponible en este dispositivo: el intercom funciona sin él (Siri puede no convivir con el bridge)." }
+        guard isRunning, !walkieMode, !autoMusicMode else { return }
+        startPlainAudio()   // sin CallKit nadie más arrancaría el motor de audio
+    }
     /// Modo "coexistir": no interrumpe la música de otras fuentes (CarPlay de la
     /// moto, Spotify, Apple Music). La voz del intercom se suma encima y la
     /// música baja un poco al hablar (ducking). Requiere reiniciar la sesión.
@@ -714,10 +744,13 @@ final class NetworkBridgeController: ObservableObject {
             setTransmitting(false)
             audioQueue.async { [weak self] in
                 guard let self else { return }
-                if self.outputTarget == .speakers {
-                    self.configureSessionForMusic(); self.audioIO.stop(); self.routeToCarPlayIfAvailable()
+                let plan = WalkieExitPlan.decide(outputTarget: self.outputTarget, engineRunning: self.audioIO.isRunning)
+                if plan.reopenMic {
+                    // Volver a intercom con el micrófono ABIERTO (el ahorro de datos vuelve a aplicar su gate de voz).
+                    // Antes solo se reconfiguraba la sesión y el micrófono quedaba cerrado (transmit=false) para siempre.
+                    self.reopenIntercomAudio(restartEngine: plan.restartEngine)
                 } else {
-                    self.configureAudioSession(); self.forcePreferredHFPInput(); try? self.audioIO.start()
+                    self.configureSessionForMusic(); self.audioIO.stop(); self.routeToCarPlayIfAvailable()
                 }
             }
         }
@@ -1009,6 +1042,7 @@ final class NetworkBridgeController: ObservableObject {
                 }
             }
         }
+        CallKitManager.shared.onStartFailed = { [weak self] code in self?.handleCallKitStartFailure(code: code) }
         CallKitManager.shared.onDeactivateAudio = { [weak self] in
             self?.audioQueue.async { self?.audioIO.stop() }
         }
@@ -1165,21 +1199,23 @@ final class NetworkBridgeController: ObservableObject {
         outputTarget = .headset
         UserDefaults.standard.set(OutputTarget.headset.rawValue, forKey: "outputTarget")
         log.info(.audioRoute, "Modo intercom aplicado (inicio/cambio de audífonos)")
-        if useCallKit {
+        if callKitActive {
             // El sistema gestiona la sesión; solo asegurar el micrófono abierto.
             if !isTransmitting { setTransmitting(true) }
             return
         }
-        audioQueue.async { [weak self] in
-            guard let self else { return }
-            let premium = (self.audioSession.availableInputs ?? [])
-                .contains { Self.isPremiumAppleHeadset($0.portName) }
-            self.configureAudioSession(forAirPods: premium)
-            if !premium { self.forcePreferredHFPInput() }
-            try? self.audioIO.start()
-            self.refreshInputs()
-            DispatchQueue.main.async { if !self.isTransmitting { self.setTransmitting(true) } }
-        }
+        audioQueue.async { [weak self] in self?.reopenIntercomAudio(restartEngine: false) }
+    }
+    /// Sesión intercom (cascos) + micrófono abierto. Corre en `audioQueue`. `restartEngine`: tras salir de
+    /// walkie el engine sigue ligado a la ruta del altavoz y hay que reiniciarlo para tomar la entrada de los cascos.
+    private func reopenIntercomAudio(restartEngine: Bool) {
+        let premium = (audioSession.availableInputs ?? [])
+            .contains { Self.isPremiumAppleHeadset($0.portName) }
+        configureAudioSession(forAirPods: premium)
+        if !premium { forcePreferredHFPInput() }
+        if restartEngine { try? audioIO.restart() } else { try? audioIO.start() }
+        refreshInputs()
+        DispatchQueue.main.async { if !self.isTransmitting { self.setTransmitting(true) } }
     }
 
     /// Lee los botones del intercom (Hysnox) vía control remoto multimedia.
@@ -1987,7 +2023,7 @@ final class NetworkBridgeController: ObservableObject {
 
         // Modo CallKit: el audio lo arranca el sistema en onActivateAudio.
         // El micrófono HFP del intercom se activa como en una llamada real.
-        if useCallKit {
+        if callKitActive {
             // CallKit no coexiste con otra música: toma control del audio.
             coexistWithOtherAudioSilent = true
             DispatchQueue.main.async { self.coexistWithOtherAudio = false }
@@ -2007,6 +2043,11 @@ final class NetworkBridgeController: ObservableObject {
             return
         }
 
+        startPlainAudio()
+    }
+    /// Arranca sesión y motor de audio sin CallKit (según el switch cascos/bocinas). Se usa al iniciar y
+    /// como respaldo cuando CallKit rechaza la llamada.
+    private func startPlainAudio() {
         // El audio se configura en background para no colgar la UI.
         audioQueue.async { [weak self] in
             guard let self else { return }
@@ -2161,7 +2202,8 @@ final class NetworkBridgeController: ObservableObject {
     private func autoEnableForHeadset() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let wasCallKitOff = !self.useCallKit
+            // Con CallKit bloqueado en este dispositivo no se activa (reiniciaría el bridge para nada).
+            let wasCallKitOff = !self.useCallKit && !self.callKitBlocked
             // Modo llamada ON (si no estaba) para activar el micrófono del intercom.
             if wasCallKitOff {
                 self.useCallKit = true

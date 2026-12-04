@@ -10,6 +10,13 @@ import Foundation
 ///    (pickup dirigido, o el único vecino del otro lado es quien lo envió).
 ///  - `deliverAndForward`: procesarlo y reenviarlo.
 /// El formato de red no cambia: la huella se calcula sobre los bytes del paquete.
+///
+/// Audio sin cabecera de malla (malla apagada, el caso normal): no hay ID por paquete, así que tramas
+/// de silencio idénticas tendrían la misma huella. Si se descartaran por "repetidas", solo pasaría 1 trama
+/// por segundo (log real build 31: local 0-1/s) y el receptor oiría huecos. Por eso, para AUDIO, una huella
+/// repetida solo es duplicado si la vio antes OTRO camino (Multipeer vs UDP) o es el eco de mi propio envío;
+/// la repetición idéntica por el MISMO camino es audio legítimo (silencio) y se entrega. Presencia y texto
+/// siguen deduplicándose por huella en cualquier camino.
 final class BridgeRelayPolicy {
     enum Verdict: Equatable { case drop, deliverOnly, deliverAndForward }
 
@@ -22,7 +29,9 @@ final class BridgeRelayPolicy {
     private let now: () -> TimeInterval
     private let localName: () -> String
     private let localOriginId: () -> UInt32
-    private var seen: [UInt64: TimeInterval] = [:]
+    /// Camino por el que llegó (o salió) un paquete. `.own` = lo envié yo.
+    enum Link: Equatable { case primary, gateway, own }
+    private var seen: [UInt64: (at: TimeInterval, link: Link)] = [:]
     private let lock = NSLock()
 
     init(mode: Mode = .guarded,
@@ -43,35 +52,48 @@ final class BridgeRelayPolicy {
     func noteSent(_ data: Data) {
         guard mode == .guarded else { return }
         lock.lock(); defer { lock.unlock() }
-        remember(Self.fingerprint(data), at: now())
+        remember(Self.fingerprint(data), at: now(), link: .own)
     }
 
     /// - senderName: nombre del vecino directo que lo envió (nil si no se conoce).
     /// - otherSideNames: nombres de los vecinos conectados en el OTRO transporte.
-    func inbound(_ data: Data, senderName: String?, otherSideNames: Set<String>) -> Verdict {
+    /// - link: transporte por el que llegó (nil = no se conoce: cualquier repetición se descarta, como antes).
+    func inbound(_ data: Data, senderName: String?, otherSideNames: Set<String>, link: Link? = nil) -> Verdict {
         if Self.isPickup(data) { return .deliverOnly }
         guard mode == .guarded else { return .deliverAndForward }
         if isOwnPresence(data) { return .drop }
         let key = Self.fingerprint(data)
         let t = now()
         lock.lock()
-        if let last = seen[key], t - last < window {
-            lock.unlock()
-            return .drop
+        if let last = seen[key], t - last.at < window {
+            // Audio repetido por el mismo camino: silencio idéntico, no un duplicado.
+            let sameLinkAudio = link != nil && link == last.link && last.link != .own && Self.isAudioPacket(data)
+            if !sameLinkAudio {
+                lock.unlock()
+                return .drop
+            }
         }
-        remember(key, at: t)
+        remember(key, at: t, link: link ?? .primary)
         lock.unlock()
         // Nadie más al otro lado (o solo quien lo envió, que ya lo tiene): no hay a quién reenviar.
         let others = senderName.map { otherSideNames.subtracting([$0]) } ?? otherSideNames
         return others.isEmpty ? .deliverOnly : .deliverAndForward
     }
 
-    private func remember(_ key: UInt64, at t: TimeInterval) {
+    private func remember(_ key: UInt64, at t: TimeInterval, link: Link) {
         if seen.count >= capacity {
-            seen = seen.filter { t - $0.value < window }
+            seen = seen.filter { t - $0.value.at < window }
             if seen.count >= capacity { seen.removeAll() }
         }
-        seen[key] = t
+        seen[key] = (t, link)
+    }
+    /// Voz (grupo, privado, alarma, subgrupo) o audio crudo sin cabecera de canal.
+    static func isAudioPacket(_ data: Data) -> Bool {
+        guard let m = VoiceChannel.unwrap(data) else { return true }
+        switch m.type {
+        case .group, .privateWhisper, .alarm, .subgroup: return true
+        default: return false
+        }
     }
 
     private func isOwnPresence(_ data: Data) -> Bool {
