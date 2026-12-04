@@ -149,6 +149,18 @@ final class MultipeerLinkLogicTests: XCTestCase {
         XCTAssertTrue(MultipeerInvitePolicy.shouldAcceptIncoming(myUID: "B", otherUID: "A", myName: "B", otherName: "A", haveOutboundInFlight: true))
     }
     // MARK: MainThreadWatchdog
+    func testCrossedReject_doesNotSuppressOwnInvite() {
+        // El UID menor rechaza la invitación cruzada sin anotarla como entrante
+        // (PeerBridgeSession no llama a inbound.note en esa rama): attempt() no espera.
+        let book = InboundInviteBook<String>(window: MultipeerInvitePolicy.inboundSuppressionIOS)
+        let accept = MultipeerInvitePolicy.shouldAcceptIncoming(
+            myUID: "AAAA", otherUID: "BBBB", myName: "a", otherName: "b", haveOutboundInFlight: true)
+        XCTAssertFalse(accept)
+        if accept { book.note("b") }
+        XCTAssertFalse(book.isRecent("b"))
+        XCTAssertNil(book.lastSeen("b"))
+    }
+
     func testMainThreadWatchdog_logsBlockedMain() {
         let wd = MainThreadWatchdog(interval: 0.1, threshold: 0.3)
         wd.start()

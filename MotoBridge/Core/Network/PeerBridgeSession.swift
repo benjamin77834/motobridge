@@ -504,7 +504,6 @@ extension PeerBridgeSession: MCNearbyServiceAdvertiserDelegate {
         if !accept {
             log.info(.bridge, "Multipeer: invitación de \(peerID.displayName) cruzada: rechazo (\(uids), gana la del UID menor)")
             addEvent("Cruce con \(peerID.displayName): rechazo")
-            inbound.note(peerID)
             let t0 = Date()
             invitationHandler(false, nil)
             logHandlerDuration(t0, peerID, accepted: false)
