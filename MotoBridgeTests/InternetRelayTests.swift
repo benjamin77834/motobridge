@@ -7,6 +7,22 @@ import Network
 final class InternetRelayTests: XCTestCase {
     private func bytes(_ d: Data) -> [UInt8] { [UInt8](d) }
 
+    func testDefaultServerFallbackAndMigration() {
+        XCTAssertEqual(InternetEndpoint.resolve("")?.host, "monogateway.monkeyfon.com")
+        XCTAssertEqual(InternetEndpoint.resolve("  ")?.port, 47800)
+        XCTAssertEqual(InternetEndpoint.resolve("relay.example.com:1234")?.port, 1234)
+        XCTAssertNil(InternetEndpoint.resolve("basura"))
+        XCTAssertEqual(InternetEndpoint.migratedSaved("1.2.3.4:47800"), "")
+        XCTAssertEqual(InternetEndpoint.migratedSaved("relay.example.com:47800"), "relay.example.com:47800")
+        XCTAssertEqual(InternetEndpoint.migratedSaved(""), "")
+    }
+    func testShareTextAndExtractCode() {
+        let t = InternetEndpoint.shareText(server: "", code: " NrFepuDKN4Wtkvrx ")
+        XCTAssertTrue(t.contains("Servidor: monogateway.monkeyfon.com:47800"))
+        XCTAssertTrue(t.contains("Código: NrFepuDKN4Wtkvrx"))
+        XCTAssertEqual(InternetEndpoint.extractCode(t), "NrFepuDKN4Wtkvrx")
+        XCTAssertEqual(InternetEndpoint.extractCode("abc"), "abc")
+    }
     func testRegisterVector() {
         let d = InternetRelayPacket.encodeRegister(group: "g", uid: "u1", name: "Ana")
         XCTAssertEqual(bytes(d), [0x4D, 1, 0x20, 0, 1, 0x67, 2, 0x75, 0x31, 3, 0x41, 0x6E, 0x61])

@@ -188,7 +188,7 @@ final class RelaySession: NSObject, ObservableObject {
         }
     }
     /// Servidor del relay como "host:puerto".
-    @Published var internetServer: String = UserDefaults.standard.string(forKey: "relayInternetServer") ?? "" {
+    @Published var internetServer: String = InternetEndpoint.migratedSaved(UserDefaults.standard.string(forKey: "relayInternetServer") ?? "") {
         didSet {
             UserDefaults.standard.set(internetServer, forKey: "relayInternetServer")
             scheduleInternetApply()
@@ -196,6 +196,8 @@ final class RelaySession: NSObject, ObservableObject {
     }
     @Published var internetGroupCode: String = UserDefaults.standard.string(forKey: "relayInternetGroupCode") ?? "" {
         didSet {
+            let c = InternetEndpoint.extractCode(internetGroupCode)
+            if c != internetGroupCode { internetGroupCode = c; return }
             UserDefaults.standard.set(internetGroupCode, forKey: "relayInternetGroupCode")
             scheduleInternetApply()
         }
@@ -252,7 +254,7 @@ final class RelaySession: NSObject, ObservableObject {
         stateLock.lock(); internetRosterCount = 0; internetNeighborIds = []; stateLock.unlock()
         pathSelector.removeAll()
         let code = internetGroupCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        if internetEnabled, let ep = InternetEndpoint.parse(internetServer), !code.isEmpty {
+        if internetEnabled, let ep = InternetEndpoint.resolve(internetServer), !code.isEmpty {
             let t = InternetTransport(host: ep.host, port: ep.port, group: code, originId: mesh.localOriginId,
                                       uid: Self.deviceUID, localName: localName.isEmpty ? "Mac Relay" : localName)
             wireInternetTransport(t)

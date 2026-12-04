@@ -343,7 +343,7 @@ final class NetworkBridgeController: ObservableObject {
             applyInternetTransport()
         }
     }
-    @Published var internetServer: String = UserDefaults.standard.string(forKey: "internetServer") ?? "" {
+    @Published var internetServer: String = InternetEndpoint.migratedSaved(UserDefaults.standard.string(forKey: "internetServer") ?? "") {
         didSet {
             UserDefaults.standard.set(internetServer, forKey: "internetServer")
             scheduleInternetApply()
@@ -351,6 +351,8 @@ final class NetworkBridgeController: ObservableObject {
     }
     @Published var internetGroupCode: String = UserDefaults.standard.string(forKey: "internetGroupCode") ?? "" {
         didSet {
+            let c = InternetEndpoint.extractCode(internetGroupCode)
+            if c != internetGroupCode { internetGroupCode = c; return }
             UserDefaults.standard.set(internetGroupCode, forKey: "internetGroupCode")
             scheduleInternetApply()
         }
@@ -431,7 +433,7 @@ final class NetworkBridgeController: ObservableObject {
         pathSelector.removeAll()
         setInternetRosterCount(0)
         let code = internetGroupCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        if internetEnabled, let ep = InternetEndpoint.parse(internetServer), !code.isEmpty {
+        if internetEnabled, let ep = InternetEndpoint.resolve(internetServer), !code.isEmpty {
             let t = InternetTransport(host: ep.host, port: ep.port, group: code,
                                       originId: mesh.localOriginId)
             wireInternetTransport(t)

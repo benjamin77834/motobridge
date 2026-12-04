@@ -653,7 +653,7 @@ class BridgeController(context: Context) {
 
     /** "Conectar por internet": apagado por defecto. Sin cifrado de extremo a extremo. */
     var internetEnabled by mutableStateOf(prefs.getBoolean("internetEnabled", false)); private set
-    var internetServer by mutableStateOf(prefs.getString("internetServer", "") ?: ""); private set
+    var internetServer by mutableStateOf(InternetEndpoint.migratedSaved(prefs.getString("internetServer", "") ?: "")); private set
     var internetGroupCode by mutableStateOf(prefs.getString("internetGroupCode", "") ?: ""); private set
     var internetState by mutableStateOf(TransportState.NOT_CONNECTED); private set
     var internetLatencyMs by mutableStateOf<Int?>(null); private set
@@ -677,8 +677,9 @@ class BridgeController(context: Context) {
     }
 
     fun updateInternetGroupCode(text: String) {
-        internetGroupCode = text
-        prefs.edit().putString("internetGroupCode", text).apply()
+        val code = InternetEndpoint.extractCode(text)
+        internetGroupCode = code
+        prefs.edit().putString("internetGroupCode", code).apply()
         scheduleInternetApply()
     }
 
@@ -691,7 +692,7 @@ class BridgeController(context: Context) {
     }
 
     private fun internetConfigValid() =
-        InternetEndpoint.parse(internetServer) != null && internetGroupCode.trim().isNotEmpty()
+        InternetEndpoint.resolve(internetServer) != null && internetGroupCode.trim().isNotEmpty()
 
     private fun applyInternetTransport() {
         internetApplyRunnable?.let { uiHandler.removeCallbacks(it) }
@@ -713,7 +714,7 @@ class BridgeController(context: Context) {
         retainCapabilityNeighbors()
         pathSelector.removeAll()
         internetRosterCount = 0
-        val ep = InternetEndpoint.parse(internetServer)
+        val ep = InternetEndpoint.resolve(internetServer)
         val code = internetGroupCode.trim()
         if (internetEnabled && isRunning && ep != null && code.isNotEmpty()) {
             val t = InternetTransport(ep.host, ep.port, code, deviceUid, localName, mesh.localOriginId)

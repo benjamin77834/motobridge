@@ -1101,11 +1101,17 @@ struct NetworkBridgeView: View {
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .disabled(!controller.internetEnabled)
-                SecureField("Código de grupo", text: $controller.internetGroupCode)
+                TextField("Código de grupo", text: $controller.internetGroupCode)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .disabled(!controller.internetEnabled)
+                if !controller.internetGroupCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ShareLink(item: InternetEndpoint.shareText(server: controller.internetServer, code: controller.internetGroupCode)) {
+                        Label("Compartir", systemImage: "square.and.arrow.up")
+                            .font(.subheadline)
+                    }
+                }
                 if controller.internetEnabled { internetStatusRow }
                 if controller.internetEnabled {
                     Text("Datos por internet (sesión): ↑ \(Self.formatBytes(controller.internetBytesSent)) · ↓ \(Self.formatBytes(controller.internetBytesReceived))")

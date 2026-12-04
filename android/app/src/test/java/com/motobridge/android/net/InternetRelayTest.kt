@@ -8,6 +8,21 @@ class InternetRelayTest {
     private fun b(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
     private fun dec(vararg v: Int) = InternetRelayPacket.decode(b(*v))
 
+    @Test fun defaultServerFallbackAndMigration() {
+        assertEquals("monogateway.monkeyfon.com", InternetEndpoint.resolve("")?.host)
+        assertEquals(47800, InternetEndpoint.resolve("  ")?.port)
+        assertEquals(1234, InternetEndpoint.resolve("relay.example.com:1234")?.port)
+        assertNull(InternetEndpoint.resolve("basura"))
+        assertEquals("", InternetEndpoint.migratedSaved("1.2.3.4:47800"))
+        assertEquals("relay.example.com:47800", InternetEndpoint.migratedSaved("relay.example.com:47800"))
+    }
+    @Test fun shareTextAndExtractCode() {
+        val t = InternetEndpoint.shareText("", " NrFepuDKN4Wtkvrx ")
+        assertTrue(t.contains("Servidor: monogateway.monkeyfon.com:47800"))
+        assertTrue(t.contains("Código: NrFepuDKN4Wtkvrx"))
+        assertEquals("NrFepuDKN4Wtkvrx", InternetEndpoint.extractCode(t))
+        assertEquals("abc", InternetEndpoint.extractCode("abc"))
+    }
     @Test fun registerVector() {
         val d = InternetRelayPacket.encodeRegister("g", "u1", "Ana")
         assertArrayEquals(b(0x4D, 1, 0x20, 0, 1, 0x67, 2, 0x75, 0x31, 3, 0x41, 0x6E, 0x61), d)

@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.ui.platform.LocalContext
 import com.motobridge.android.net.RiderNamePromptPolicy
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -589,6 +590,17 @@ private fun SettingsControls(controller: BridgeController) {
                 label = { Text("Código de grupo") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            if (controller.internetGroupCode.isNotBlank()) {
+                val ctx = LocalContext.current
+                OutlinedButton(onClick = {
+                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(android.content.Intent.EXTRA_TEXT,
+                            com.motobridge.android.net.InternetEndpoint.shareText(controller.internetServer, controller.internetGroupCode))
+                    }
+                    ctx.startActivity(android.content.Intent.createChooser(send, "Compartir código de grupo"))
+                }) { Text("Compartir") }
+            }
             InternetStatusLine(controller)
             if (controller.internetEnabled) {
                 Text("Datos por internet (sesión): ↑ ${formatBytes(controller.internetBytesSent)} · ↓ ${formatBytes(controller.internetBytesReceived)}",

@@ -109,6 +109,33 @@ object InternetRelayPacket {
 object InternetEndpoint {
     data class Endpoint(val host: String, val port: Int)
 
+    /** Servidor fijo por defecto. Solo se cambia a mano en el campo de servidor. */
+    const val DEFAULT_SERVER = "monogateway.monkeyfon.com:47800"
+
+    /** Servidor efectivo: el texto si no está vacío; si está vacío, el dominio fijo. Texto inválido -> null. */
+    fun resolve(text: String): Endpoint? = parse(text.trim().ifEmpty { DEFAULT_SERVER })
+
+    /** Valor guardado de versiones anteriores: una IP literal se descarta para usar el dominio fijo. */
+    fun migratedSaved(text: String): String {
+        val ep = parse(text) ?: return text
+        val parts = ep.host.split('.')
+        val isIPv4 = parts.size == 4 && parts.all { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }
+        return if (isIPv4) "" else text
+    }
+
+    /** Texto para compartir con otro rider. */
+    fun shareText(server: String, code: String): String {
+        val s = server.trim().ifEmpty { DEFAULT_SERVER }
+        return "Mono Bridge: grupo por internet\nServidor: $s\nCódigo: ${code.trim()}"
+    }
+
+    /** Si se pega el texto compartido, extrae solo el código; si no, devuelve el texto tal cual. */
+    fun extractCode(text: String): String {
+        val i = text.indexOf("Código:")
+        if (i < 0) return text
+        return text.substring(i + "Código:".length).trim().split(Regex("\\s+")).firstOrNull() ?: ""
+    }
+
     fun parse(text: String): Endpoint? {
         val s = text.trim()
         val colon = s.lastIndexOf(':')

@@ -316,8 +316,13 @@ struct RelayView: View {
                 TextField("monogateway.monkeyfon.com:47800", text: $relay.internetServer)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
-                SecureField("Código de grupo", text: $relay.internetGroupCode)
+                TextField("Código de grupo", text: $relay.internetGroupCode)
                     .textFieldStyle(.roundedBorder)
+                if !relay.internetGroupCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ShareLink(item: InternetEndpoint.shareText(server: relay.internetServer, code: relay.internetGroupCode)) {
+                        Label("Compartir", systemImage: "square.and.arrow.up")
+                    }
+                }
                 Text(relay.internetStatusText).font(.caption).foregroundStyle(.secondary)
                 Text("Datos de esta sesión: ↑ \(Self.bytes(relay.internetBytesSent)) · ↓ \(Self.bytes(relay.internetBytesReceived))"
                      + (relay.internetDuplicatesDropped > 0 ? " · \(relay.internetDuplicatesDropped) duplicados descartados" : ""))
