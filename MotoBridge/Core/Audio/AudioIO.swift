@@ -46,7 +46,7 @@ final class AudioIO {
 
     /// Códec del audio enviado (selector de Ajustes). PCM por defecto; el receptor decodifica por el byte de cada paquete.
     var codecChoice: AudioCodecChoice = .pcm {
-        didSet { codec = codecChoice.make() }
+        didSet { let c = codecChoice.make(); codecLock.lock(); _codec = c; codecLock.unlock() }
     }
     /// Ahorro de datos: con voz detectada se envía; en silencio no sale audio (ver VoiceActivityGate).
     var dataSaverEnabled: Bool = true
@@ -317,7 +317,10 @@ final class AudioIO {
     private let voiceEnhancer = VoiceEnhancer()
 
     /// Códec de audio de envío (ver `codecChoice`).
-    private(set) var codec: AudioCodec = PCMCodec()
+    /// Se lee en el hilo de audio y se reemplaza desde main: el acceso va bajo `codecLock` (una referencia Swift no es atómica).
+    private let codecLock = NSLock()
+    private var _codec: AudioCodec = PCMCodec()
+    var codec: AudioCodec { codecLock.lock(); defer { codecLock.unlock() }; return _codec }
     /// Decodifica por el byte de códec de cada paquete (un decodificador Opus por emisor).
     private let receiveDecoder = ReceiveDecoder()
 

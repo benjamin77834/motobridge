@@ -27,6 +27,9 @@ struct NetworkBridgeView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .accessibilityLabel(notice)
                 }
+                if controller.walkieMode {
+                    walkieActiveBanner
+                }
                 if controller.micPermissionDenied {
                     micDeniedBanner
                 }
@@ -1214,6 +1217,25 @@ struct NetworkBridgeView: View {
             .padding(12)
             .background(Color.orange.opacity(0.2))
             .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+    private var walkieActiveBanner: some View {
+        let ignored = controller.walkieHeadsetIgnored
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("Modo Walkie activo: altavoz y micrófono del teléfono", systemImage: "dot.radiowaves.left.and.right")
+                .font(.subheadline.weight(.semibold))
+            if ignored {
+                Text("Se conectó un audífono, pero el Modo Walkie lo ignora.")
+                    .font(.caption.weight(.semibold))
+            }
+            Button("Usar audífonos/intercom") { controller.useHeadsetInsteadOfWalkie() }
+                .buttonStyle(.borderedProminent)
+                .font(.subheadline)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.orange.opacity(ignored ? 0.35 : 0.18))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .contain)
     }
     private var micDeniedBanner: some View {
         VStack(alignment: .leading, spacing: 8) {

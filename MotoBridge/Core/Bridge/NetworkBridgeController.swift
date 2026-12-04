@@ -679,6 +679,7 @@ final class NetworkBridgeController: ObservableObject {
     func updateWalkieMode(_ on: Bool) {
         guard walkieMode != on else { return }
         walkieMode = on
+        if !on { walkieHeadsetIgnored = false }
         UserDefaults.standard.set(on, forKey: "walkieMode")
         applyDataSaver()   // el walkie sigue como hoy: sin gate de voz
         log.info(.audioRoute, "Modo walkie-talkie: \(on ? "ON" : "OFF")")
@@ -1089,6 +1090,10 @@ final class NetworkBridgeController: ObservableObject {
             }
             self.refreshInputs()
 
+            // Con walkie activo la ruta de audífono se ignora: avisar en vez de callar.
+            if reason == .newDeviceAvailable, self.audioSession.availableInputs?.contains(where: { $0.portType != .builtInMic }) == true {
+                DispatchQueue.main.async { self.noteHeadsetIgnoredByWalkie() }
+            }
             // Cambió el audífono (conectado o desconectado): volver a modo intercom.
             if reason == .newDeviceAvailable || reason == .oldDeviceUnavailable {
                 DispatchQueue.main.async { self.scheduleIntercomMode() }
@@ -1105,6 +1110,24 @@ final class NetworkBridgeController: ObservableObject {
         }
     }
 
+    /// true cuando se conectó un audífono con walkie activo (el banner se resalta).
+    @Published private(set) var walkieHeadsetIgnored = false
+    /// Con walkie activo, un audífono nuevo no cambia nada: se registra, se resalta el banner
+    /// y, en segundo plano, se manda una notificación local. No cambia de modo solo.
+    func noteHeadsetIgnoredByWalkie() {
+        guard walkieMode else { return }
+        log.info(.audioRoute, "walkie activo: se ignora la ruta de audífono")
+        walkieHeadsetIgnored = true
+        guard UIApplication.shared.applicationState != .active else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Mono Bridge"
+        content.body = "Modo Walkie activo: el audio sigue en el altavoz del teléfono. Abre la app para usar los audífonos."
+        content.sound = .default
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "walkie-headset-ignored", content: content, trigger: nil))
+    }
+    /// Un toque: apaga walkie y vuelve a intercom con audífonos.
+    func useHeadsetInsteadOfWalkie() { updateWalkieMode(false) }
     private var intercomWork: DispatchWorkItem?
 
     /// Pone el modo intercom (cascos, mic abierto) con un debounce para no hacer

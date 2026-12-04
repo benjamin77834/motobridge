@@ -196,6 +196,58 @@ final class IOSCodecSendPathTests: XCTestCase {
         XCTAssertFalse(packets.isEmpty)
         for p in packets { XCTAssertEqual(rd.decode(packet: p, source: "tx")?.count, 640, "paquete con id \(p[0]) y \(p.count) B no decodifica") }
     }
+    /// Cambio de códec en caliente PCM<->ADPCM<->Opus con salida y entrada a la vez (sin motor de audio, corre en el simulador).
+    func testHotCodecSwitchWithOutgoingAndIncomingTraffic() throws {
+        var inbound: [AudioCodecChoice: [Data]] = [:]
+        for c in AudioCodecChoice.allCases {
+            if c == .opus && !OpusCodec().isReady { continue }
+            inbound[c] = capture(c)
+        }
+        let choices = inbound.keys.sorted { $0.rawValue < $1.rawValue }
+        let io = AudioIO()
+        io.voiceEnhancementEnabled = false; io.dataSaverEnabled = false; io.isTransmitting = true
+        let lock = NSLock(); var sent: [Data] = []
+        io.onCapturedAudio = { lock.lock(); sent.append($0); lock.unlock() }
+        let rd = ReceiveDecoder()
+        let done = expectation(description: "traffic"); done.expectedFulfillmentCount = 2
+        DispatchQueue.global().async {
+            for k in 0..<60 { io.handleCapturedBuffer(self.captureBuffer(offset: k * 1600)) }
+            done.fulfill()
+        }
+        let bad = NSLock(); var undecodable = 0
+        DispatchQueue.global().async {
+            for i in 0..<300 {
+                let c = choices[i % choices.count]
+                for p in inbound[c]! where rd.decode(packet: p, source: "rx-\(i % 2)")?.count != 640 { bad.lock(); undecodable += 1; bad.unlock() }
+            }
+            done.fulfill()
+        }
+        for i in 0..<200 { io.codecChoice = choices[i % choices.count]; usleep(200) }
+        wait(for: [done], timeout: 60)
+        XCTAssertEqual(undecodable, 0)
+        lock.lock(); defer { lock.unlock() }
+        XCTAssertFalse(sent.isEmpty)
+        let rd2 = ReceiveDecoder()
+        for p in sent { XCTAssertEqual(rd2.decode(packet: p, source: "tx")?.count, 640) }
+    }
+    /// Tras el cambio en caliente, un cambio de ruta (restart del motor) conserva el códec y el audio entrante se reproduce.
+    func testCodecSurvivesEngineRestartAfterHotSwitch() throws {
+        let packets = capture(.adpcm)
+        let io = AudioIO()
+        io.inputFormatProvider = { _ in (16_000, 1) }
+        do { try io.start() } catch { throw XCTSkip("Motor de audio no arranca en este entorno: \(error)") }
+        defer { io.stop() }
+        io.voiceEnhancementEnabled = false; io.dataSaverEnabled = false; io.isTransmitting = true
+        for c in [AudioCodecChoice.adpcm, .pcm, .adpcm] { io.codecChoice = c }
+        try io.restart()
+        XCTAssertEqual(io.codec.codecId, AudioCodecId.adpcm.rawValue)
+        let lock = NSLock(); var dropped = 0, levels = 0
+        io.onPacketDropped = { lock.lock(); dropped += 1; lock.unlock() }
+        io.onReceivedLevel = { _ in lock.lock(); levels += 1; lock.unlock() }
+        for p in packets { io.playReceivedAudio(p, from: "rx-after") }
+        lock.lock(); defer { lock.unlock() }
+        XCTAssertEqual(dropped, 0); XCTAssertEqual(levels, packets.count)
+    }
     /// Sin motor de audio (el simulador no lo arranca): lo que el receptor entrega al jitter buffer conserva la señal.
     func testDecodedSignalKeepsEnergyPerCodec() throws {
         func rms(_ d: Data) -> Double {

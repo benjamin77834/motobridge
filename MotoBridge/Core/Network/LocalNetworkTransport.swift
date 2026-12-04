@@ -36,6 +36,8 @@ final class LocalNetworkTransport: AudioTransport {
     /// Conexiones activas del grupo, indexadas por nombre del peer.
     private var connections: [String: NWConnection] = [:]
     private var isRunning = false
+    /// Peers de los que ya llegó un paquete válido (para registrar solo el primero).
+    private var firstPacketSeen: Set<String> = []
 
     private var discovered: [TransportPeer] = []
     /// Endpoint Bonjour de cada servicio visto (para conectar a mano al tocar "Conectar").
@@ -70,6 +72,7 @@ final class LocalNetworkTransport: AudioTransport {
         browser?.cancel(); browser = nil
         connections.values.forEach { $0.cancel() }
         connections.removeAll()
+        firstPacketSeen.removeAll()
         discovered.removeAll()
         endpoints.removeAll(); pendingPickup.removeAll(); inboundPickups.removeAll()
         notifyPeers()
@@ -95,14 +98,18 @@ final class LocalNetworkTransport: AudioTransport {
             listener.service = NWListener.Service(name: localName, type: Self.serviceType)
 
             listener.stateUpdateHandler = { [weak self] state in
-                if case .failed(let err) = state {
-                    self?.emitEvent("Listener falló: \(err.localizedDescription)")
+                switch state {
+                case .ready: self?.emitEvent("Listener UDP listo (publicado \(Self.serviceType))")
+                case .failed(let err): self?.emitEvent("Listener falló: \(err.localizedDescription)")
+                case .waiting(let err): self?.emitEvent("Listener esperando: \(err.localizedDescription)")
+                default: break
                 }
             }
             listener.newConnectionHandler = { [weak self] conn in
                 // Nombre provisional por endpoint (los entrantes no traen nombre
                 // de servicio); sirve como clave única en el diccionario.
                 let name = "in-\(conn.endpoint)"
+                self?.emitEvent("Conexión entrante de \(conn.endpoint)")
                 self?.adopt(connection: conn, name: name, incoming: true)
             }
             listener.start(queue: queue)
@@ -125,6 +132,7 @@ final class LocalNetworkTransport: AudioTransport {
             for result in results {
                 if case let .service(name, _, _, _) = result.endpoint { self.endpoints[name] = result.endpoint }
             }
+            let seen = Set(self.discovered.map { $0.id })
             self.discovered = results.compactMap { result in
                 // Nuestro propio servicio Bonjour no es un peer (ni una colisión de nombre).
                 if case let .service(name, _, _, _) = result.endpoint, name != self.localName {
@@ -132,6 +140,7 @@ final class LocalNetworkTransport: AudioTransport {
                 }
                 return nil
             }
+            for p in self.discovered where !seen.contains(p.id) { self.emitEvent("Descubierto: \(p.name)") }
             self.notifyPeers()
 
             // Auto-conexión a TODOS los peers del grupo (hasta el límite).
@@ -152,8 +161,11 @@ final class LocalNetworkTransport: AudioTransport {
             }
         }
         browser.stateUpdateHandler = { [weak self] state in
-            if case .failed(let err) = state {
-                self?.emitEvent("Browser falló: \(err.localizedDescription)")
+            switch state {
+            case .ready: self?.emitEvent("Browser Bonjour listo (buscando \(Self.serviceType))")
+            case .failed(let err): self?.emitEvent("Browser falló: \(err.localizedDescription)")
+            case .waiting(let err): self?.emitEvent("Browser esperando: \(err.localizedDescription)")
+            default: break
             }
         }
         browser.start(queue: queue)
@@ -208,10 +220,13 @@ final class LocalNetworkTransport: AudioTransport {
                     conn.send(content: framed, completion: .contentProcessed { _ in })
                     self.emitEvent("Pickup enviado a \(name)")
                 }
+            case .waiting(let err):
+                self.emitEvent("Conexión \(name) esperando: \(err.localizedDescription)")
             case .failed(let err):
                 self.emitEvent("Conexión \(name) falló: \(err.localizedDescription)")
                 self.removeConnection(name)
             case .cancelled:
+                self.emitEvent("Conexión \(name) cancelada")
                 self.removeConnection(name)
             default:
                 break
@@ -222,6 +237,7 @@ final class LocalNetworkTransport: AudioTransport {
 
     private func removeConnection(_ name: String) {
         connections[name] = nil
+        firstPacketSeen.remove(name)
         if connections.isEmpty { setState(.notConnected) }
         notifyPeers()
     }
@@ -230,11 +246,16 @@ final class LocalNetworkTransport: AudioTransport {
         conn.receiveMessage { [weak self] data, _, _, error in
             guard let self else { return }
             if let data, let audio = MotoBridgePacket.decodeAudio(data) {
+                if !self.firstPacketSeen.contains(name) {
+                    self.firstPacketSeen.insert(name)
+                    self.emitEvent("Primer paquete de \(name) (\(data.count) B, códec \(audio.first.map { String($0) } ?? "?"))")
+                }
                 if let p = VoiceChannel.parsePickup(audio) { self.inboundPickups[p.sender] = Date() }
                 // El audio de todos los peers se entrega igual; el motor de
                 // audio (AVAudioEngine) mezcla los streams automáticamente.
                 self.onAudioData?(audio, name)
             }
+            if let error { self.emitEvent("Recepción de \(name) terminó: \(error.localizedDescription)") }
             if error == nil, self.connections[name] != nil {
                 self.receive(on: conn, name: name)
             }
