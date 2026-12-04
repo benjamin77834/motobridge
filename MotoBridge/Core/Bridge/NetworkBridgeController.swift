@@ -26,6 +26,17 @@ struct WalkieExitPlan: Equatable {
     }
 }
 
+/// Configuración de la sesión de audio al abrir el intercom con cascos (decisión pura, probada en AudioBridgeTests).
+/// El log de build 31 mostró que con AirPods el modo .videoChat deja el micrófono en nivel 0.000; el camino que
+/// funcionaba (salir de walkie) usaba .voiceChat y fijaba la entrada HFP. Por eso los cascos premium usan lo mismo.
+struct IntercomSessionPlan: Equatable {
+    let mode: AVAudioSession.Mode
+    /// Fijar el puerto Bluetooth HFP como entrada preferida tras activar la sesión.
+    let forceHFPInput: Bool
+    static func decide(premiumHeadset: Bool) -> IntercomSessionPlan {
+        IntercomSessionPlan(mode: .voiceChat, forceHFPInput: true)
+    }
+}
 final class NetworkBridgeController: ObservableObject {
 
     /// Instancia compartida, para que los App Intents (Siri) puedan controlar
@@ -1212,7 +1223,7 @@ final class NetworkBridgeController: ObservableObject {
         let premium = (audioSession.availableInputs ?? [])
             .contains { Self.isPremiumAppleHeadset($0.portName) }
         configureAudioSession(forAirPods: premium)
-        if !premium { forcePreferredHFPInput() }
+        if !premium { forcePreferredHFPInput() }   // premium ya lo fija configureAudioSession
         if restartEngine { try? audioIO.restart() } else { try? audioIO.start() }
         refreshInputs()
         DispatchQueue.main.async { if !self.isTransmitting { self.setTransmitting(true) } }
@@ -2556,6 +2567,7 @@ final class NetworkBridgeController: ObservableObject {
             // IMPORTANTE: NO usamos .allowBluetoothA2DP aquí. A2DP da salida
             // estéreo de alta calidad pero NO tiene micrófono. Para un intercom
             // bidireccional necesitamos HFP (mono, con micrófono + altavoz).
+            let plan = IntercomSessionPlan.decide(premiumHeadset: forAirPods)
             var options: AVAudioSession.CategoryOptions = [bluetoothOption]
 
             if coexistWithOtherAudio {
@@ -2567,19 +2579,14 @@ final class NetworkBridgeController: ObservableObject {
 
             try audioSession.setCategory(
                 .playAndRecord,
-                mode: forAirPods ? .videoChat : .voiceChat,
+                mode: plan.mode,
                 options: options
             )
             // Buffer IO corto para menos latencia (captura + reproducción).
             try? audioSession.setPreferredIOBufferDuration(0.01) // ~10 ms
-            if forAirPods {
-                // AirPods 4 / Pro 2+ usan LE Audio (LC3): pedir una frecuencia de
-                // muestreo alta evita que iOS caiga al HFP mono de 8/16 kHz y deja
-                // el micrófono en banda ancha (voz más clara y con menos retardo).
-                try? audioSession.setPreferredSampleRate(24000)
-            }
             try audioSession.setActive(true, options: [])
-            log.info(.audioSession, "AudioSession lista (modo=\(forAirPods ? "videoChat" : "voiceChat"), SR=\(Int(audioSession.sampleRate)), coexistir=\(coexistWithOtherAudio), IOBuf=\(String(format: "%.1fms", audioSession.ioBufferDuration*1000)))")
+            if forAirPods && plan.forceHFPInput { forcePreferredHFPInput() }
+            log.info(.audioSession, "AudioSession lista (modo=\(plan.mode.rawValue), SR=\(Int(audioSession.sampleRate)), coexistir=\(coexistWithOtherAudio), IOBuf=\(String(format: "%.1fms", audioSession.ioBufferDuration*1000)))")
         } catch {
             log.error(.audioSession, "Error configurando AudioSession: \(error.localizedDescription)")
         }

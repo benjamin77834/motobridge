@@ -145,3 +145,21 @@ final class WalkieExitPlanTests: XCTestCase {
         XCTAssertFalse(WalkieExitPlan.decide(outputTarget: .speakers, engineRunning: true).reopenMic)
     }
 }
+
+/// Arranque del bridge con AirPods/cascos: mismo modo y entrada HFP que el camino que funcionaba (salir de walkie).
+final class IntercomSessionPlanTests: XCTestCase {
+    func testPremiumHeadsetUsesVoiceChatAndForcesHFP() {
+        let p = IntercomSessionPlan.decide(premiumHeadset: true)
+        XCTAssertEqual(p.mode, .voiceChat)
+        XCTAssertTrue(p.forceHFPInput)
+    }
+    func testOtherHeadsetUsesVoiceChatAndForcesHFP() {
+        let p = IntercomSessionPlan.decide(premiumHeadset: false)
+        XCTAssertEqual(p.mode, .voiceChat)
+        XCTAssertTrue(p.forceHFPInput)
+    }
+    func testPremiumNameDetection() {
+        XCTAssertTrue(NetworkBridgeController.isPremiumAppleHeadset("AirPods de Benjamin"))
+        XCTAssertFalse(NetworkBridgeController.isPremiumAppleHeadset("FreedConn"))
+    }
+}
