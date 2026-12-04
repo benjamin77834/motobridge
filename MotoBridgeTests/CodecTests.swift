@@ -379,4 +379,95 @@ final class BridgeShutdownTests: XCTestCase {
         XCTAssertFalse(c.audioIO.isRunning)
     }
 }
+
+/// Build 33: recuperación por época de ruta, cola de audio sustituible y bridge que no depende de `audioQueue`.
+final class AudioRouteRecoveryTests: XCTestCase {
+    private func settle(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    private func logCount(_ text: String) -> Int {
+        Logger.shared.flushPending()
+        return Logger.shared.entries.filter { $0.message.contains(text) }.count
+    }
+    func testRouteRecoveryPlanDecisions() {
+        typealias P = RouteRecoveryPlan
+        XCTAssertEqual(P.decide(hasPremium: true, walkie: false, autoMusic: false, isRunning: true, outputTarget: .headset), .selectPremium)
+        XCTAssertEqual(P.decide(hasPremium: true, walkie: false, autoMusic: false, isRunning: true, outputTarget: .speakers), .selectPremium)
+        XCTAssertEqual(P.decide(hasPremium: false, walkie: false, autoMusic: false, isRunning: true, outputTarget: .headset), .useBuiltIn)
+        XCTAssertEqual(P.decide(hasPremium: false, walkie: false, autoMusic: false, isRunning: true, outputTarget: .speakers), .none)
+        XCTAssertEqual(P.decide(hasPremium: false, walkie: true, autoMusic: false, isRunning: true, outputTarget: .headset), .none)
+        XCTAssertEqual(P.decide(hasPremium: true, walkie: true, autoMusic: false, isRunning: true, outputTarget: .headset), .none)
+        XCTAssertEqual(P.decide(hasPremium: false, walkie: false, autoMusic: true, isRunning: true, outputTarget: .headset), .none)
+        XCTAssertEqual(P.decide(hasPremium: true, walkie: false, autoMusic: false, isRunning: false, outputTarget: .headset), .none)
+    }
+    /// AirPods llegan y se van en seguida: una sola recuperación, con la época final, y audioQueue libre.
+    func testQuickArriveAndLeaveRunsSingleRecovery() {
+        let c = NetworkBridgeController.shared
+        if c.isRunning { c.stop() }
+        let savedDelay = c.routeSettleDelay
+        c.routeSettleDelay = 0.15
+        defer { c.routeSettleDelay = savedDelay }
+        let recoveries = c.routeRecoveries
+        let epoch = c.routeEpoch
+        c.debugSimulateRouteChange(reason: .newDeviceAvailable)
+        c.debugSimulateRouteChange(reason: .oldDeviceUnavailable)
+        XCTAssertEqual(c.routeEpoch, epoch + 2)
+        settle(0.8)
+        XCTAssertEqual(c.routeRecoveries, recoveries + 1, "gana la última: una sola recuperación")
+        XCTAssertEqual(c.lastRecoveryEpoch, epoch + 2, "basada en la ruta final")
+        let free = expectation(description: "audioQueue libre")
+        c.audioQueue.async { free.fulfill() }
+        wait(for: [free], timeout: 1)
+    }
+    /// Un cambio que provoca la propia app (categoría) no sube la época ni dispara recuperación.
+    func testSelfInducedRouteChangeDoesNotBumpEpoch() {
+        let c = NetworkBridgeController.shared
+        let epoch = c.routeEpoch
+        c.debugSimulateRouteChange(reason: .categoryChange)
+        XCTAssertEqual(c.routeEpoch, epoch)
+    }
+    func testWatchdogReplacesHungAudioQueue() {
+        let c = NetworkBridgeController.shared
+        let (savedWarn, savedReplace) = (c.audioWatchdogWarnAfter, c.audioWatchdogReplaceAfter)
+        c.audioWatchdogWarnAfter = 0.1; c.audioWatchdogReplaceAfter = 0.25
+        defer { c.audioWatchdogWarnAfter = savedWarn; c.audioWatchdogReplaceAfter = savedReplace }
+        let generation = c.audioQueueGeneration
+        let hung = DispatchSemaphore(value: 0)
+        c.audioQueue.async { c.audioStep("bloqueo de prueba") { _ = hung.wait(timeout: .now() + 3) } }
+        settle(0.7)
+        XCTAssertEqual(c.audioQueueGeneration, generation + 1, "la cola colgada se sustituye")
+        let ran = expectation(description: "trabajo posterior corre")
+        c.audioQueue.async { ran.fulfill() }
+        wait(for: [ran], timeout: 1)
+        hung.signal()
+        XCTAssertGreaterThan(self.logCount("BLOQUEADO"), 0)
+    }
+    /// Con la audioQueue colgada, start()/stop()/start() del controlador siguen arrancando y parando transportes.
+    func testStartStopStartWithHungAudioQueue() {
+        let c = NetworkBridgeController.shared
+        let savedCK = c.useCallKit
+        c.useCallKit = false
+        defer { c.useCallKit = savedCK }
+        if c.isRunning { c.stop() }
+        settle(0.2)
+        Logger.shared.clear()
+        let hung = DispatchSemaphore(value: 0)
+        c.audioQueue.async { _ = hung.wait(timeout: .now() + 4) }
+        settle(0.1)
+        let t0 = Date()
+        c.start()
+        XCTAssertTrue(c.isRunning)
+        c.stop()
+        XCTAssertFalse(c.isRunning)
+        c.start()
+        XCTAssertTrue(c.isRunning)
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 1.5, "main no espera a audioQueue")
+        settle(0.3)   // el Logger vuelca en su propia cola
+        // transport.start()/stop() se ejecutan dentro de start()/stop() (log "NetworkBridge iniciado/detenido").
+        XCTAssertEqual(logCount("NetworkBridge iniciado"), 2)
+        XCTAssertEqual(logCount("NetworkBridge detenido"), 1)
+        c.stop()
+        hung.signal()
+        settle(0.3)
+        XCTAssertFalse(c.isRunning)
+    }
+}
 #endif

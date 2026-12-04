@@ -226,4 +226,67 @@ final class AudioIOInputFormatTests: XCTestCase {
         XCTAssertNil(nodes[1].engine)
     }
 }
+
+/// Build 33: la recepción de red no puede bloquearse con el engine/locks de AudioIO, y el ciclo de vida está acotado.
+final class AudioIODecouplingTests: XCTestCase {
+    /// Retiene `locks` en otra hebra durante `seconds` y vuelve cuando ya los tiene tomados.
+    private func holdLocks(_ locks: [NSLocking], for seconds: TimeInterval) {
+        let held = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            locks.forEach { $0.lock() }
+            held.signal()
+            Thread.sleep(forTimeInterval: seconds)
+            locks.reversed().forEach { $0.unlock() }
+        }
+        held.wait()
+    }
+    func testPlayReceivedAudioDoesNotBlockWithLocksHeld() {
+        let io = AudioIO()
+        io.debugSetRunning(true)
+        let lock = NSLock(); var dropped = 0
+        io.onPacketDropped = { lock.lock(); dropped += 1; lock.unlock() }
+        holdLocks([io.lifecycleLock, io.pendingLock], for: 1.0)
+        let packet = Data([0]) + Data(count: 640)
+        let t0 = Date()
+        for _ in 0..<100 { io.playReceivedAudio(packet, from: "x") }
+        let elapsed = Date().timeIntervalSince(t0)
+        XCTAssertLessThan(elapsed, 0.05, "100 paquetes deben encolarse sin esperar a los locks")
+        lock.lock(); let d = dropped; lock.unlock()
+        XCTAssertGreaterThanOrEqual(d, 100 - (AudioIO.maxPlaybackPending + 1), "con la cola llena (tope 64) se descarta")
+        Thread.sleep(forTimeInterval: 1.2)   // que la hebra suelte los locks y la cola se vacíe antes de parar
+        io.debugSetRunning(false)
+    }
+    func testStoppedEngineDropsAndCountsPackets() {
+        let io = AudioIO()
+        var dropped = 0
+        io.onPacketDropped = { dropped += 1 }
+        for _ in 0..<5 { io.playReceivedAudio(Data([0]) + Data(count: 640), from: "x") }
+        XCTAssertEqual(dropped, 5)
+    }
+    func testRestartWithLifecycleLockHeldThrowsBusy() {
+        let io = AudioIO()
+        io.lifecycleLockTimeout = 0.2
+        holdLocks([io.lifecycleLock], for: 1.0)
+        let t0 = Date()
+        XCTAssertThrowsError(try io.restart()) { XCTAssertEqual($0 as? AudioIOError, .busy) }
+        XCTAssertThrowsError(try io.start()) { XCTAssertEqual($0 as? AudioIOError, .busy) }
+        let elapsed = Date().timeIntervalSince(t0)
+        XCTAssertGreaterThanOrEqual(elapsed, 0.4)
+        XCTAssertLessThan(elapsed, 0.9, "no espera al lock más allá del tope")
+        Thread.sleep(forTimeInterval: 0.7)
+    }
+    /// El observer de AVAudioEngineConfigurationChange corre en main: no puede esperar a lifecycleLock.
+    func testConfigurationChangeDoesNotTakeLifecycleLockOnMain() {
+        let io = AudioIO()
+        io.lifecycleLockTimeout = 0.2
+        io.debugSetRunning(true)
+        holdLocks([io.lifecycleLock], for: 1.0)
+        let t0 = Date()
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: io.engine)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 0.5, "main no debe quedar esperando el lock")
+        Thread.sleep(forTimeInterval: 1.0)
+        io.debugSetRunning(false)
+    }
+}
 #endif

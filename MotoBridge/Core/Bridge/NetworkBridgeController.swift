@@ -780,10 +780,12 @@ final class NetworkBridgeController: ObservableObject {
             // allowBluetooth quedó deprecado en iOS 18 (ahora allowBluetoothHFP).
             let btHFP: AVAudioSession.CategoryOptions
             if #available(iOS 18.0, *) { btHFP = .allowBluetoothHFP } else { btHFP = AVAudioSession.CategoryOptions(rawValue: 0x4) }
-            try audioSession.setCategory(.playAndRecord, mode: .voiceChat,
-                                         options: [.defaultToSpeaker, btHFP])
-            try audioSession.setActive(true)
-            try audioSession.overrideOutputAudioPort(.speaker)
+            try audioStep("setCategory(walkie)") {
+                try audioSession.setCategory(.playAndRecord, mode: .voiceChat,
+                                             options: [.defaultToSpeaker, btHFP])
+            }
+            try audioStep("setActive(true)") { try audioSession.setActive(true) }
+            try audioStep("overrideOutputAudioPort(.speaker)") { try audioSession.overrideOutputAudioPort(.speaker) }
             log.info(.audioRoute, "Walkie: sesión altavoz+mic activa")
             return true
         } catch {
@@ -830,7 +832,7 @@ final class NetworkBridgeController: ObservableObject {
         let inputs = audioSession.availableInputs ?? []
         if let hfp = inputs.first(where: { $0.portType == .bluetoothHFP }) {
             do {
-                try audioSession.setPreferredInput(hfp)
+                try audioStep("setPreferredInput(HFP)") { try audioSession.setPreferredInput(hfp) }
                 log.info(.audioRoute, "Cascos: entrada HFP fijada → \(hfp.portName)")
             } catch {
                 log.warning(.audioRoute, "No se pudo fijar HFP: \(error.localizedDescription)")
@@ -844,7 +846,7 @@ final class NetworkBridgeController: ObservableObject {
     /// enruta A2DP/CarPlay automáticamente; aquí solo lo registramos y quitamos
     /// cualquier override a altavoz que hubiéramos puesto antes.
     private func routeToCarPlayIfAvailable() {
-        do { try audioSession.overrideOutputAudioPort(.none) } catch {
+        do { try audioStep("overrideOutputAudioPort(.none)") { try audioSession.overrideOutputAudioPort(.none) } } catch {
             log.warning(.audioRoute, "override .none falló: \(error.localizedDescription)")
         }
         let outs = audioSession.currentRoute.outputs.map { "\($0.portName) [\($0.portType.rawValue)]" }
@@ -1158,8 +1160,59 @@ final class NetworkBridgeController: ObservableObject {
     /// Maneja un cambio de ruta de audio del sistema (p. ej. conectar AirPods).
     private func handleRouteChange(_ note: Notification) {
         let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-        let reason = reasonRaw.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
-        log.info(.audioRoute, "Cambio de ruta: \(reason.map { "\($0.rawValue)" } ?? "?")")
+        handleRouteChange(reason: reasonRaw.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) })
+    }
+    /// Época de ruta: sube con cada llegada/salida de dispositivo. El trabajo de asentamiento y los pasos largos
+    /// (`enableForAirPods`, `reopenIntercomAudio`) comparan contra ella para no actuar sobre una ruta vieja.
+    /// Los cambios que provoca la propia app (categoría, override) no la tocan, para que no se aborten a sí mismos.
+    var routeEpoch: Int { routeLock.lock(); defer { routeLock.unlock() }; return _routeEpoch }
+    private let routeLock = NSLock()
+    private var _routeEpoch = 0
+    private var routeSettleWork: DispatchWorkItem?
+    /// Espera tras el último cambio de dispositivo antes de reevaluar la ruta (gana la última).
+    var routeSettleDelay: TimeInterval = 0.7
+    /// Recuperaciones de ruta ejecutadas y época de la última (diagnóstico y pruebas).
+    private(set) var routeRecoveries = 0
+    private(set) var lastRecoveryEpoch = -1
+    private static func routeReasonName(_ r: AVAudioSession.RouteChangeReason?) -> String {
+        guard let r else { return "desconocida" }
+        switch r {
+        case .newDeviceAvailable: return "dispositivo nuevo"
+        case .oldDeviceUnavailable: return "dispositivo desaparecido"
+        case .categoryChange: return "cambio de categoría"
+        case .override: return "override"
+        case .wakeFromSleep: return "despertar"
+        case .noSuitableRouteForCategory: return "sin ruta para la categoría"
+        case .routeConfigurationChange: return "cambio de configuración de ruta"
+        default: return "desconocida"
+        }
+    }
+    private func routePortsSummary() -> String {
+        let r = audioSession.currentRoute
+        let i = r.inputs.map { "\($0.portName)[\($0.portType.rawValue)]" }.joined(separator: ",")
+        let o = r.outputs.map { "\($0.portName)[\($0.portType.rawValue)]" }.joined(separator: ",")
+        return "entradas: \(i.isEmpty ? "-" : i); salidas: \(o.isEmpty ? "-" : o)"
+    }
+    #if DEBUG
+    /// Solo pruebas: simula un cambio de ruta sin notificación del sistema.
+    func debugSimulateRouteChange(reason: AVAudioSession.RouteChangeReason) { handleRouteChange(reason: reason) }
+    #endif
+    func handleRouteChange(reason: AVAudioSession.RouteChangeReason?) {
+        log.info(.audioRoute, "Cambio de ruta: \(Self.routeReasonName(reason)) (\(reason.map { "\($0.rawValue)" } ?? "?")); \(routePortsSummary())")
+        if reason == .newDeviceAvailable || reason == .oldDeviceUnavailable {
+            routeLock.lock()
+            _routeEpoch += 1
+            let epoch = _routeEpoch
+            routeSettleWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.routeEpoch == epoch else { return }
+                self.recoverAudioForCurrentRoute(reason: reason, epoch: epoch)
+            }
+            routeSettleWork = work
+            routeLock.unlock()
+            log.info(.audioRoute, "Ruta: época \(epoch); reevaluo en \(String(format: "%.1f", routeSettleDelay)) s si no cambia")
+            audioQueue.asyncAfter(deadline: .now() + routeSettleDelay, execute: work)
+        }
         audioQueue.async { [weak self] in
             guard let self else { return }
             // Activar brevemente la sesión asegura que iOS exponga los nuevos
@@ -1167,8 +1220,8 @@ final class NetworkBridgeController: ObservableObject {
             if !self.isRunning {
                 let opt: AVAudioSession.CategoryOptions
                 if #available(iOS 18.0, *) { opt = .allowBluetoothHFP } else { opt = AVAudioSession.CategoryOptions(rawValue: 0x4) }
-                try? self.audioSession.setCategory(.playAndRecord, mode: .voiceChat, options: [opt])
-                try? self.audioSession.setActive(true)
+                self.audioStep("setCategory(sondeo de ruta)") { try? self.audioSession.setCategory(.playAndRecord, mode: .voiceChat, options: [opt]) }
+                self.audioStep("setActive(true)") { try? self.audioSession.setActive(true) }
             }
             self.refreshInputs()
 
@@ -1176,19 +1229,50 @@ final class NetworkBridgeController: ObservableObject {
             if reason == .newDeviceAvailable, self.audioSession.availableInputs?.contains(where: { $0.portType != .builtInMic }) == true {
                 DispatchQueue.main.async { self.noteHeadsetIgnoredByWalkie() }
             }
-            // Cambió el audífono (conectado o desconectado): volver a modo intercom.
+            // Cambió el audífono (conectado o desconectado): volver a modo intercom (estado de UI y
+            // salida; no reinicia el engine). La selección de AirPods o la vuelta a los integrados la
+            // decide `recoverAudioForCurrentRoute` cuando la ruta se asienta.
             if reason == .newDeviceAvailable || reason == .oldDeviceUnavailable {
                 DispatchQueue.main.async { self.scheduleIntercomMode() }
             }
-
-            // Si acaban de conectarse AirPods/Beats, seleccionarlos y asumir su
-            // configuración automáticamente (nueva ruta disponible).
-            if reason == .newDeviceAvailable,
-               let premium = (self.audioSession.availableInputs ?? [])
-                   .first(where: { Self.isPremiumAppleHeadset($0.portName) }) {
-                let option = AudioInputOption(id: premium.uid, name: premium.portName, type: premium.portType.rawValue)
-                DispatchQueue.main.async { self.selectInput(option) }
+        }
+    }
+    /// Reevalúa la ruta ACTUAL una vez asentada (corre en `audioQueue`): AirPods/Beats → seleccionarlos;
+    /// sin ellos → volver al micrófono/altavoz integrados (o al intercom HFP si lo hay).
+    private func recoverAudioForCurrentRoute(reason: AVAudioSession.RouteChangeReason?, epoch: Int) {
+        routeRecoveries += 1
+        lastRecoveryEpoch = epoch
+        let inputs = audioSession.availableInputs ?? []
+        let premium = inputs.first(where: { Self.isPremiumAppleHeadset($0.portName) })
+        let plan = RouteRecoveryPlan.decide(hasPremium: premium != nil, walkie: walkieMode, autoMusic: autoMusicMode,
+                                            isRunning: isRunning, outputTarget: outputTarget)
+        log.info(.audioRoute, "Recuperación de ruta (época \(epoch), tras \(Self.routeReasonName(reason))): \(plan.rawValue); \(routePortsSummary())")
+        switch plan {
+        case .selectPremium:
+            guard let premium else { return }
+            selectInput(AudioInputOption(id: premium.uid, name: premium.portName, type: premium.portType.rawValue))
+        case .useBuiltIn:
+            let hasHFP = inputs.contains { $0.portType == .bluetoothHFP }
+            if !hasHFP {
+                audioStep("setPreferredInput(nil)") { try? audioSession.setPreferredInput(nil) }
             }
+            let reconfigure: () -> Bool = { [weak self] in
+                guard let self, self.configureAudioSession(forAirPods: false) else { return false }
+                if hasHFP { self.forcePreferredHFPInput() }
+                return true
+            }
+            let sessionOK = reconfigure()
+            guard epoch == routeEpoch else {
+                log.info(.audioRoute, "Recuperación reemplazada por cambio de ruta (época \(epoch) → \(routeEpoch))")
+                return
+            }
+            startAudioWithRetry(restart: true, sessionOK: sessionOK, reconfigure: reconfigure,
+                                onStarted: { [weak self] in
+                self?.refreshInputs()
+                self?.log.info(.audioRoute, "Audio recuperado en \(hasHFP ? "el intercom" : "el micrófono/altavoz integrados"): \(self?.routePortsSummary() ?? "")")
+            })
+        case .none:
+            break
         }
     }
 
@@ -1238,6 +1322,7 @@ final class NetworkBridgeController: ObservableObject {
     /// Sesión intercom (cascos) + micrófono abierto. Corre en `audioQueue`. `restartEngine`: tras salir de
     /// walkie el engine sigue ligado a la ruta del altavoz y hay que reiniciarlo para tomar la entrada de los cascos.
     private func reopenIntercomAudio(restartEngine: Bool) {
+        let epoch = routeEpoch
         let premium = (audioSession.availableInputs ?? [])
             .contains { Self.isPremiumAppleHeadset($0.portName) }
         let reconfigure: () -> Bool = { [weak self] in
@@ -1245,7 +1330,12 @@ final class NetworkBridgeController: ObservableObject {
             if !premium { self.forcePreferredHFPInput() }   // premium ya lo fija configureAudioSession
             return true
         }
-        startAudioWithRetry(restart: restartEngine, sessionOK: reconfigure(), reconfigure: reconfigure)
+        let sessionOK = reconfigure()
+        if restartEngine, epoch != routeEpoch || runningOnStaleAudioQueue {
+            log.info(.audioRoute, "reopenIntercomAudio reemplazado por cambio de ruta (época \(epoch) → \(routeEpoch))")
+            return
+        }
+        startAudioWithRetry(restart: restartEngine, sessionOK: sessionOK, reconfigure: reconfigure)
         refreshInputs()
         DispatchQueue.main.async { if !self.isTransmitting { self.setTransmitting(true) } }
     }
@@ -1992,8 +2082,62 @@ final class NetworkBridgeController: ObservableObject {
 
     /// Cola de fondo para operaciones de audio (evita bloquear el hilo principal,
     /// que provoca el "AVAudioSession Hang Risk").
-    private let audioQueue = DispatchQueue(label: "com.motobridge.audio", qos: .userInitiated)
-
+    /// Se puede sustituir por una nueva si un paso queda colgado (ver `audioStep`). Se lee siempre por esta propiedad.
+    var audioQueue: DispatchQueue { audioQueueLock.lock(); defer { audioQueueLock.unlock() }; return _audioQueue }
+    private let audioQueueLock = NSLock()
+    private static let audioQueueKey = DispatchSpecificKey<Int>()
+    private var _audioQueue: DispatchQueue = NetworkBridgeController.makeAudioQueue(generation: 0)
+    private var _audioQueueGeneration = 0
+    /// Número de veces que se sustituyó la cola de audio (la vieja puede seguir colgada en su hebra).
+    var audioQueueGeneration: Int { audioQueueLock.lock(); defer { audioQueueLock.unlock() }; return _audioQueueGeneration }
+    private static func makeAudioQueue(generation: Int) -> DispatchQueue {
+        let q = DispatchQueue(label: "com.motobridge.audio.\(generation)", qos: .userInitiated)
+        q.setSpecific(key: audioQueueKey, value: generation)
+        return q
+    }
+    /// Aviso y sustitución de un paso de audio que no termina (segundos; inyectables para pruebas).
+    var audioWatchdogWarnAfter: TimeInterval = 2
+    var audioWatchdogReplaceAfter: TimeInterval = 5
+    private let audioWatchdogQueue = DispatchQueue(label: "com.motobridge.audio.watchdog", qos: .utility)
+    /// true si el código corre en una cola de audio que ya fue sustituida (hebra vieja que volvió de un cuelgue).
+    private var runningOnStaleAudioQueue: Bool {
+        guard let g = DispatchQueue.getSpecific(key: Self.audioQueueKey) else { return false }
+        return g != audioQueueGeneration
+    }
+    private func replaceAudioQueue(reason: String) {
+        audioQueueLock.lock()
+        _audioQueueGeneration += 1
+        _audioQueue = Self.makeAudioQueue(generation: _audioQueueGeneration)
+        let g = _audioQueueGeneration
+        audioQueueLock.unlock()
+        log.error(.audioSession, "Audio: cola sustituida (generación \(g)) por paso BLOQUEADO: \(reason)")
+    }
+    /// Ejecuta un paso bloqueante de AVAudioSession/AVAudioEngine midiéndolo: loguea inicio/fin (ms, cola, ruta) y
+    /// arma un watchdog que avisa a `audioWatchdogWarnAfter` y sustituye `audioQueue` a `audioWatchdogReplaceAfter`.
+    @discardableResult
+    func audioStep<T>(_ name: String, _ body: () throws -> T) rethrows -> T {
+        let queue = Thread.isMainThread ? "main" : String(cString: __dispatch_queue_get_label(nil))
+        let generation = audioQueueGeneration
+        let t0 = DispatchTime.now()
+        let finished = NSLock(); var done = false
+        func isDone() -> Bool { finished.lock(); defer { finished.unlock() }; return done }
+        let warnAfter = audioWatchdogWarnAfter, replaceAfter = audioWatchdogReplaceAfter
+        audioWatchdogQueue.asyncAfter(deadline: .now() + warnAfter) { [weak self] in
+            guard !isDone() else { return }
+            self?.log.warning(.audioSession, "Audio paso \(name) BLOQUEADO > \(String(format: "%.1f", warnAfter)) s [cola=\(queue)] ruta: \(AudioIO.routeSummary())")
+        }
+        audioWatchdogQueue.asyncAfter(deadline: .now() + replaceAfter) { [weak self] in
+            guard let self, !isDone(), self.audioQueueGeneration == generation else { return }
+            self.replaceAudioQueue(reason: "\(name) lleva más de \(String(format: "%.1f", replaceAfter)) s")
+        }
+        log.info(.audioSession, "Audio paso \(name) inicio [cola=\(queue)] ruta: \(AudioIO.routeSummary())")
+        defer {
+            finished.lock(); done = true; finished.unlock()
+            let ms = Int((DispatchTime.now().uptimeNanoseconds - t0.uptimeNanoseconds) / 1_000_000)
+            log.info(.audioSession, "Audio paso \(name) fin (\(ms) ms) [cola=\(queue)] ruta: \(AudioIO.routeSummary())")
+        }
+        return try body()
+    }
     /// Actualiza el aviso de permiso de micrófono denegado.
     func refreshMicPermission() {
         micPermissionDenied = AVAudioApplication.shared.recordPermission == .denied
@@ -2120,10 +2264,16 @@ final class NetworkBridgeController: ObservableObject {
                              onStarted: (() -> Void)? = nil, attempt: Int = 1,
                              shouldContinue: (() -> Bool)? = nil) {
         let keepGoing = shouldContinue ?? { [weak self] in self?.isRunning ?? false }
+        if runningOnStaleAudioQueue {
+            log.warning(.audioSession, "Audio: arranque descartado, la cola de audio fue sustituida mientras esperaba")
+            return
+        }
         if attempt > 1, audioIO.isRunning { onStarted?(); return }   // otro camino ya lo arrancó
         if sessionOK {
             do {
-                if restart { try audioIO.restart() } else { try audioIO.start() }
+                try audioStep(restart ? "audioIO.restart" : "audioIO.start") {
+                    if restart { try audioIO.restart() } else { try audioIO.start() }
+                }
                 if attempt > 1 { log.info(.audioSession, "Audio recuperado en el intento \(attempt) de \(audioStartMaxAttempts)") }
                 onStarted?()
                 return
@@ -2266,7 +2416,7 @@ final class NetworkBridgeController: ObservableObject {
                 return
             }
             do {
-                try self.audioSession.setPreferredInput(port)
+                try self.audioStep("setPreferredInput(\(option.name))") { try self.audioSession.setPreferredInput(port) }
                 self.log.info(.audioRoute, "Entrada preferida: \(option.name) (\(option.type))")
             } catch {
                 self.log.error(.audioRoute, "No se pudo fijar entrada \(option.name): \(error.localizedDescription)")
@@ -2329,6 +2479,7 @@ final class NetworkBridgeController: ObservableObject {
     /// vaya a los AirPods y abrimos el micrófono para poder hablar y oír por
     /// ellos de inmediato, con baja latencia.
     private func enableForAirPods() {
+        let epoch = routeEpoch
         audioQueue.async { [weak self] in
             guard let self else { return }
             // Sesión de voz optimizada para AirPods (.videoChat, menor latencia),
@@ -2336,7 +2487,13 @@ final class NetworkBridgeController: ObservableObject {
             let sessionOK = self.configureAudioSession(forAirPods: true)
             // Salida al dispositivo Bluetooth (no al altavoz): .none deja que iOS
             // enrute a los AirPods, que son la ruta preferida conectada.
-            if sessionOK { try? self.audioSession.overrideOutputAudioPort(.none) }
+            if sessionOK { self.audioStep("overrideOutputAudioPort(.none)") { try? self.audioSession.overrideOutputAudioPort(.none) } }
+            // Si mientras tanto cambió la ruta (AirPods se fueron/llegaron otra vez), no reiniciar el engine con una
+            // configuración vieja: el trabajo de asentamiento de la época nueva decide.
+            guard epoch == self.routeEpoch, !self.runningOnStaleAudioQueue else {
+                self.log.info(.audioRoute, "enableForAirPods reemplazado por cambio de ruta (época \(epoch) → \(self.routeEpoch))")
+                return
+            }
             self.startAudioWithRetry(restart: true, sessionOK: sessionOK,
                                      reconfigure: { [weak self] in self?.configureAudioSession(forAirPods: true) ?? false },
                                      onStarted: { [weak self] in
@@ -2370,7 +2527,7 @@ final class NetworkBridgeController: ObservableObject {
         audioQueue.async { [weak self] in
             guard let self else { return }
             do {
-                try self.audioSession.overrideOutputAudioPort(toSpeaker ? .speaker : .none)
+                try self.audioStep("overrideOutputAudioPort") { try self.audioSession.overrideOutputAudioPort(toSpeaker ? .speaker : .none) }
                 self.log.info(.audioRoute, "Salida: \(toSpeaker ? "altavoz" : "dispositivo BT/auto")")
             } catch {
                 self.log.error(.audioRoute, "No se pudo cambiar salida: \(error.localizedDescription)")
@@ -2627,15 +2784,17 @@ final class NetworkBridgeController: ObservableObject {
     private func configureSessionForMusic() {
         do {
             // 1) Soltar la ruta HFP actual para forzar re-negociación.
-            try? audioSession.setActive(false, options: [.notifyOthersOnDeactivation])
+            audioStep("setActive(false)") { try? audioSession.setActive(false, options: [.notifyOthersOnDeactivation]) }
             // 2) Categoría de reproducción pura, alta fidelidad. NO usamos
             //    .allowBluetoothHFP aquí (eso fuerza el perfil de llamada mono).
-            try audioSession.setCategory(
-                .playback,
-                mode: .default,
-                options: [.mixWithOthers, .allowBluetoothA2DP]
-            )
-            try audioSession.setActive(true, options: [])
+            try audioStep("setCategory(música)") {
+                try audioSession.setCategory(
+                    .playback,
+                    mode: .default,
+                    options: [.mixWithOthers, .allowBluetoothA2DP]
+                )
+            }
+            try audioStep("setActive(true)") { try audioSession.setActive(true, options: []) }
             let outs = audioSession.currentRoute.outputs.map { "\($0.portName)[\($0.portType.rawValue)]" }
             log.info(.audioSession, "Modo música (A2DP/CarPlay HiFi): \(outs.joined(separator: ", "))")
         } catch {
@@ -2672,14 +2831,16 @@ final class NetworkBridgeController: ObservableObject {
                 options.insert(.duckOthers)
             }
 
-            try audioSession.setCategory(
-                .playAndRecord,
-                mode: plan.mode,
-                options: options
-            )
+            try audioStep("setCategory(\(plan.mode.rawValue))") {
+                try audioSession.setCategory(
+                    .playAndRecord,
+                    mode: plan.mode,
+                    options: options
+                )
+            }
             // Buffer IO corto para menos latencia (captura + reproducción).
             try? audioSession.setPreferredIOBufferDuration(0.01) // ~10 ms
-            try audioSession.setActive(true, options: [])
+            try audioStep("setActive(true)") { try audioSession.setActive(true, options: []) }
             if forAirPods && plan.forceHFPInput { forcePreferredHFPInput() }
             log.info(.audioSession, "AudioSession lista (modo=\(plan.mode.rawValue), SR=\(Int(audioSession.sampleRate)), coexistir=\(coexistWithOtherAudio), IOBuf=\(String(format: "%.1fms", audioSession.ioBufferDuration*1000)))")
             return true
@@ -2691,13 +2852,25 @@ final class NetworkBridgeController: ObservableObject {
 
     private func deactivateAudioSession() {
         do {
-            try audioSession.setActive(false, options: [.notifyOthersOnDeactivation])
+            try audioStep("setActive(false)") { try audioSession.setActive(false, options: [.notifyOthersOnDeactivation]) }
         } catch {
             log.error(.audioSession, "Error desactivando AudioSession: \(error.localizedDescription)")
         }
     }
 }
 
+/// Qué hacer con el audio cuando la ruta se asienta tras llegar/irse un dispositivo (lógica pura, probada).
+enum RouteRecoveryPlan: String {
+    case selectPremium = "elegir AirPods/Beats"
+    case useBuiltIn = "volver a la entrada/salida integrada"
+    case none = "nada que hacer"
+    static func decide(hasPremium: Bool, walkie: Bool, autoMusic: Bool, isRunning: Bool,
+                       outputTarget: NetworkBridgeController.OutputTarget) -> RouteRecoveryPlan {
+        guard isRunning, !walkie, !autoMusic else { return .none }
+        if hasPremium { return .selectPremium }
+        return outputTarget == .headset ? .useBuiltIn : .none
+    }
+}
 /// Nivel del micrófono (0–1) en un objeto observable aparte para que solo el medidor se redibuje.
 final class InputLevelMeter: ObservableObject {
     @Published var level: Float = 0

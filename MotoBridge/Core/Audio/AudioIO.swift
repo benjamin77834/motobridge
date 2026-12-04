@@ -15,6 +15,8 @@ import AVFoundation
 /// intercom si es la ruta HFP activa).
 enum AudioIOError: Error {
     case invalidInputFormat
+    /// `lifecycleLock` no se consiguió a tiempo: otro start/stop/restart sigue dentro del engine (posible cuelgue).
+    case busy
 }
 
 final class AudioIO {
@@ -129,15 +131,58 @@ final class AudioIO {
     private var configObserver: NSObjectProtocol?
     /// Serializa start/stop/restart: la notificación de cambio de configuración (main) y la selección de
     /// AirPods (audioQueue) podían reiniciar a la vez.
-    private let lifecycleLock = NSRecursiveLock()
-
+    let lifecycleLock = NSRecursiveLock()
+    /// Espera máxima por `lifecycleLock` en start/stop/restart (inyectable para pruebas).
+    var lifecycleLockTimeout: TimeInterval = 3
+    /// Cola propia para reiniciar tras un cambio de configuración: main nunca espera a `lifecycleLock`.
+    private let configQueue = DispatchQueue(label: "motobridge.audio.config", qos: .userInitiated)
+    /// Toma `lifecycleLock` con tope de espera; si no lo consigue lo registra y devuelve false.
+    private func acquireLifecycle(_ op: String) -> Bool {
+        if lifecycleLock.lock(before: Date(timeIntervalSinceNow: lifecycleLockTimeout)) { return true }
+        log.error(.audioSession, "AudioIO.\(op): lifecycleLock ocupado tras \(String(format: "%.1f", lifecycleLockTimeout)) s (último paso: \(lastStep)); se omite")
+        return false
+    }
+    // MARK: - Pasos medidos
+    private let stepLock = NSLock()
+    private var currentStep: (name: String, startMs: Int)?
+    private var _lastStep = "ninguno"
+    /// Nombre del último paso de engine iniciado (diagnóstico del watchdog).
+    var lastStep: String { stepLock.lock(); defer { stepLock.unlock() }; return _lastStep }
+    /// true si un paso del engine lleva dentro más de `wedgedAfter` segundos.
+    func isWedged(after wedgedAfter: TimeInterval = 5) -> Bool {
+        stepLock.lock(); defer { stepLock.unlock() }
+        guard let c = currentStep else { return false }
+        return Double(Self.nowMs() - c.startMs) >= wedgedAfter * 1000
+    }
+    /// Ejecuta `body` registrando inicio/fin con duración, cola y ruta actual.
+    func timed<T>(_ name: String, _ body: () throws -> T) rethrows -> T {
+        let queue = Thread.isMainThread ? "main" : String(cString: __dispatch_queue_get_label(nil))
+        let t0 = Self.nowMs()
+        stepLock.lock(); currentStep = (name, t0); _lastStep = name; stepLock.unlock()
+        log.info(.audioSession, "Audio paso \(name) inicio [cola=\(queue)] ruta: \(Self.routeSummary())")
+        defer {
+            stepLock.lock(); currentStep = nil; stepLock.unlock()
+            log.info(.audioSession, "Audio paso \(name) fin (\(Self.nowMs() - t0) ms) [cola=\(queue)] ruta: \(Self.routeSummary())")
+        }
+        return try body()
+    }
+    static func routeSummary() -> String {
+        let r = AVAudioSession.sharedInstance().currentRoute
+        let i = r.inputs.map { "\($0.portName)[\($0.portType.rawValue)]" }.joined(separator: ",")
+        let o = r.outputs.map { "\($0.portName)[\($0.portType.rawValue)]" }.joined(separator: ",")
+        return "In=\(i.isEmpty ? "-" : i) Out=\(o.isEmpty ? "-" : o)"
+    }
     /// El sistema detuvo el engine (cambio de formato/ruta de hardware). Se
     /// reinicia para que no quede parado y descartando todo el audio entrante.
+    /// Llega en main: solo despacha; el reinicio (que toma `lifecycleLock`) corre en `configQueue`.
     private func handleConfigurationChange() {
         guard isRunning else { return }
         log.warning(.audioSession, "AVAudioEngineConfigurationChange: reiniciando AudioIO")
-        do { try restart() } catch {
-            log.error(.audioSession, "Reinicio tras cambio de configuración falló: \(error.localizedDescription)")
+        configQueue.async { [weak self] in
+            guard let self, self.isRunning else { return }
+            do { try self.restart() } catch {
+                self.log.error(.audioSession, "Reinicio tras cambio de configuración falló: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -146,7 +191,8 @@ final class AudioIO {
     /// Veces que se pidió arrancar el motor (las pruebas lo usan: en el simulador el motor no llega a arrancar).
     private(set) var startAttempts = 0
     func start() throws {
-        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
+        guard acquireLifecycle("start") else { throw AudioIOError.busy }
+        defer { lifecycleLock.unlock() }
         startAttempts += 1
         guard !isRunning else { return }
         do { try startEngine() } catch {
@@ -158,7 +204,7 @@ final class AudioIO {
     /// sigue en 0 Hz, lo sustituye por uno nuevo: el compartido quedaba con voice processing en mal estado.
     private func recoverFromFailedStart() {
         engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        timed("engine.stop(recuperación)") { engine.stop() }
         resetPendingBuffers()   // con el engine ya parado, como en stop()
         engine.reset()
         try? engine.inputNode.setVoiceProcessingEnabled(false)
@@ -186,8 +232,10 @@ final class AudioIO {
         // bidireccional a la vez sin acoples/eco. Debe activarse antes de tocar
         // los formatos de los nodos.
         do {
-            try engine.inputNode.setVoiceProcessingEnabled(true)
-            try engine.outputNode.setVoiceProcessingEnabled(true)
+            try timed("setVoiceProcessingEnabled") {
+                try engine.inputNode.setVoiceProcessingEnabled(true)
+                try engine.outputNode.setVoiceProcessingEnabled(true)
+            }
             log.info(.audioSession, "Voice processing (AEC) habilitado")
         } catch {
             log.warning(.audioSession, "No se pudo habilitar AEC: \(error.localizedDescription)")
@@ -222,8 +270,8 @@ final class AudioIO {
             self?.handleCapturedBuffer(buffer)
         }
 
-        engine.prepare()
-        do { try engine.start() } catch {
+        timed("engine.prepare") { engine.prepare() }
+        do { try timed("engine.start") { try engine.start() } } catch {
             input.removeTap(onBus: 0)
             throw error
         }
@@ -236,14 +284,18 @@ final class AudioIO {
     }
 
     func stop() {
-        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
+        guard acquireLifecycle("stop") else { return }
+        defer { lifecycleLock.unlock() }
         guard isRunning else { return }
+        timed("stop") { stopLocked() }
+    }
+    private func stopLocked() {
         engine.inputNode.removeTap(onBus: 0)
         receiveDecoder.reset()
         // Primero se para el engine y después se sueltan los nodos: detach sobre un grafo en plena
         // reconfiguración de ruta lanzaba una NSException (SIGABRT, build 26). La generación evita que
         // los avisos de buffers pendientes cuenten.
-        engine.stop()
+        timed("engine.stop") { engine.stop() }
         resetPendingBuffers()
         captureConverter = nil
         captureRemainder = Data()
@@ -255,10 +307,13 @@ final class AudioIO {
     /// Necesario tras cambiar la entrada preferida (setPreferredInput), porque
     /// el inputNode del engine queda ligado a la ruta anterior.
     func restart() throws {
-        lifecycleLock.lock(); defer { lifecycleLock.unlock() }
+        guard acquireLifecycle("restart") else { throw AudioIOError.busy }
+        defer { lifecycleLock.unlock() }
         let wasTransmitting = isTransmitting
-        stop()
-        try start()
+        try timed("restart") {
+            stop()
+            try start()
+        }
         isTransmitting = wasTransmitting
         log.info(.audioSession, "AudioIO reiniciado tras cambio de entrada")
     }
@@ -379,7 +434,7 @@ final class AudioIO {
     }
     private var sources: [String: Source] = [:]
     private static let maxSources = 8
-    private let pendingLock = NSLock()
+    let pendingLock = NSLock()
     /// Generación: al reiniciar se incrementa y los avisos de buffers viejos se ignoran.
     private var pendingGeneration = 0
     /// Se llama (en cualquier hilo) por cada paquete entrante descartado (engine parado o cola > 400 ms).
@@ -409,6 +464,10 @@ final class AudioIO {
         // detach de un nodo que no está en este engine lanza NSException.
         if src.node.engine === engine { engine.detach(src.node) }
     }
+    #if DEBUG
+    /// Solo pruebas: simula engine en marcha para ejercitar la cola de reproducción.
+    func debugSetRunning(_ running: Bool) { isRunning = running }
+    #endif
     #if DEBUG
     /// Solo pruebas: crea emisores con nodos adjuntos sin arrancar el engine.
     func debugAttachSources(_ keys: [String]) -> [AVAudioPlayerNode] {
@@ -499,8 +558,32 @@ final class AudioIO {
 
     /// Recibe Data (1 byte de códec + payload) y la reproduce.
     /// `source` identifica al emisor (vecino de transporte); cada uno tiene su propio jitter buffer.
+    ///
+    /// No bloquea al llamador: solo encola en `playbackQueue` (las colas de red llaman aquí). Si hay
+    /// `maxPlaybackPending` paquetes pendientes (engine colgado) o el engine no corre, descarta.
     func playReceivedAudio(_ packet: Data, from source: String = "") {
         guard packet.count > 1 else { return }
+        guard isRunning else { onPacketDropped?(); return }
+        playbackCountLock.lock()
+        if playbackPending >= Self.maxPlaybackPending {
+            playbackCountLock.unlock()
+            onPacketDropped?()
+            return
+        }
+        playbackPending += 1
+        playbackCountLock.unlock()
+        playbackQueue.async { [weak self] in
+            guard let self else { return }
+            self.playbackCountLock.lock(); self.playbackPending -= 1; self.playbackCountLock.unlock()
+            self.playReceivedAudioNow(packet, from: source)
+        }
+    }
+    /// Cola serial de reproducción: aquí (y no en la red) se toca `pendingLock` y el engine.
+    private let playbackQueue = DispatchQueue(label: "motobridge.audio.playback", qos: .userInitiated)
+    static let maxPlaybackPending = 64
+    private let playbackCountLock = NSLock()
+    private var playbackPending = 0
+    private func playReceivedAudioNow(_ packet: Data, from source: String) {
         guard isRunning else { onPacketDropped?(); return }
         pendingLock.lock()
         let src = sourceLocked(source)
