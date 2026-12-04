@@ -687,8 +687,9 @@ final class NetworkBridgeController: ObservableObject {
             if coexistWithOtherAudioSilent { coexistWithOtherAudioSilent = false; return }
             if isRunning {
                 audioQueue.async { [weak self] in
-                    self?.configureAudioSession()
-                    try? self?.audioIOReconfigure()
+                    guard let self else { return }
+                    self.startAudioWithRetry(restart: true, sessionOK: self.configureAudioSession(),
+                                             reconfigure: { [weak self] in self?.configureAudioSession() ?? false })
                 }
             }
         }
@@ -748,9 +749,9 @@ final class NetworkBridgeController: ObservableObject {
         if on {
             audioQueue.async { [weak self] in
                 guard let self else { return }
-                self.configureSessionForWalkie()
-                try? self.audioIO.start()
-                DispatchQueue.main.async { self.setTransmitting(true) }
+                self.startAudioWithRetry(sessionOK: self.configureSessionForWalkie(),
+                                         reconfigure: { [weak self] in self?.configureSessionForWalkie() ?? false },
+                                         onStarted: { DispatchQueue.main.async { self.setTransmitting(true) } })
             }
         } else {
             // Volver al comportamiento normal según la salida elegida.
@@ -773,7 +774,8 @@ final class NetworkBridgeController: ObservableObject {
     /// teléfono, con cancelación de eco (modo .voiceChat) y salida forzada al
     /// altavoz. No usa Bluetooth: es deliberadamente manos libres por el propio
     /// teléfono.
-    private func configureSessionForWalkie() {
+    @discardableResult
+    private func configureSessionForWalkie() -> Bool {
         do {
             // allowBluetooth quedó deprecado en iOS 18 (ahora allowBluetoothHFP).
             let btHFP: AVAudioSession.CategoryOptions
@@ -783,8 +785,10 @@ final class NetworkBridgeController: ObservableObject {
             try audioSession.setActive(true)
             try audioSession.overrideOutputAudioPort(.speaker)
             log.info(.audioRoute, "Walkie: sesión altavoz+mic activa")
+            return true
         } catch {
-            log.error(.audioRoute, "configureSessionForWalkie: \(error.localizedDescription)")
+            log.error(.audioRoute, "configureSessionForWalkie: \(Self.describe(error))")
+            return false
         }
     }
 
@@ -808,9 +812,12 @@ final class NetworkBridgeController: ObservableObject {
                 self.routeToCarPlayIfAvailable()
             case .headset:
                 // Modo intercom: HFP con el audífono/Hysnox como entrada+salida.
-                self.configureAudioSession()
-                self.forcePreferredHFPInput()
-                try? self.audioIO.start()
+                let reconfigure: () -> Bool = { [weak self] in
+                    guard let self, self.configureAudioSession() else { return false }
+                    self.forcePreferredHFPInput()
+                    return true
+                }
+                self.startAudioWithRetry(sessionOK: reconfigure(), reconfigure: reconfigure)
                 self.refreshInputs()
             }
             self.logCurrentRoute()
@@ -1043,16 +1050,19 @@ final class NetworkBridgeController: ObservableObject {
             self?.audioQueue.async {
                 // Si el bridge ya se detuvo, la activación tardía de CallKit no debe reabrir el micrófono.
                 guard let self, self.isRunning else { return }
-                self.configureAudioSession()
-                try? self.audioIO.start()
-                self.refreshInputs()
-                self.log.info(.audioSession, "Audio arrancado por CallKit")
-                // Si quedó pendiente abrir el mic (p. ej. tras elegir audífono),
-                // abrirlo ahora que el audio ya está listo.
-                if self.pendingMicOpen {
-                    self.pendingMicOpen = false
-                    DispatchQueue.main.async { self.setTransmitting(true) }
-                }
+                self.startAudioWithRetry(sessionOK: self.configureAudioSession(),
+                                         reconfigure: { [weak self] in self?.configureAudioSession() ?? false },
+                                         onStarted: { [weak self] in
+                    guard let self else { return }
+                    self.refreshInputs()
+                    self.log.info(.audioSession, "Audio arrancado por CallKit")
+                    // Si quedó pendiente abrir el mic (p. ej. tras elegir audífono),
+                    // abrirlo ahora que el audio ya está listo.
+                    if self.pendingMicOpen {
+                        self.pendingMicOpen = false
+                        DispatchQueue.main.async { self.setTransmitting(true) }
+                    }
+                })
             }
         }
         CallKitManager.shared.onStartFailed = { [weak self] code in self?.handleCallKitStartFailure(code: code) }
@@ -1115,9 +1125,15 @@ final class NetworkBridgeController: ObservableObject {
             let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             guard raw.flatMap({ AVAudioSession.InterruptionType(rawValue: $0) }) == .ended else { return }
             self.audioQueue.async {
-                try? self.audioSession.setActive(true)
-                try? self.audioIO.restart()
-                self.log.info(.audioSession, "Interrupción terminada: audio reactivado")
+                let reactivate: () -> Bool = { [weak self] in
+                    guard let self else { return false }
+                    do { try self.audioSession.setActive(true); return true } catch {
+                        self.log.error(.audioSession, "Reactivando AudioSession tras interrupción: \(Self.describe(error))")
+                        return false
+                    }
+                }
+                self.startAudioWithRetry(restart: true, sessionOK: reactivate(), reconfigure: reactivate,
+                                         onStarted: { [weak self] in self?.log.info(.audioSession, "Interrupción terminada: audio reactivado") })
             }
         }
 
@@ -1224,9 +1240,12 @@ final class NetworkBridgeController: ObservableObject {
     private func reopenIntercomAudio(restartEngine: Bool) {
         let premium = (audioSession.availableInputs ?? [])
             .contains { Self.isPremiumAppleHeadset($0.portName) }
-        configureAudioSession(forAirPods: premium)
-        if !premium { forcePreferredHFPInput() }   // premium ya lo fija configureAudioSession
-        if restartEngine { try? audioIO.restart() } else { try? audioIO.start() }
+        let reconfigure: () -> Bool = { [weak self] in
+            guard let self, self.configureAudioSession(forAirPods: premium) else { return false }
+            if !premium { self.forcePreferredHFPInput() }   // premium ya lo fija configureAudioSession
+            return true
+        }
+        startAudioWithRetry(restart: restartEngine, sessionOK: reconfigure(), reconfigure: reconfigure)
         refreshInputs()
         DispatchQueue.main.async { if !self.isTransmitting { self.setTransmitting(true) } }
     }
@@ -1988,11 +2007,14 @@ final class NetworkBridgeController: ObservableObject {
         // iniciar el bridge, acción explícita del usuario) y NO al abrir la app,
         // para no acceder al micrófono en frío (causa del crash al arranque).
         if AVAudioApplication.shared.recordPermission == .undetermined {
-            AVAudioApplication.requestRecordPermission { [weak self] _ in
+            AVAudioApplication.requestRecordPermission { [weak self] granted in
                 DispatchQueue.main.async { self?.refreshMicPermission() }
+                // El audio arrancó sin esperar la respuesta: con el permiso recién concedido se reintenta.
+                if granted { self?.audioQueue.async { self?.retryAudioAfterMicPermission() } }
             }
         }
         refreshMicPermission()
+        logAudioDiagnostics("inicio del bridge")
         isRunning = true
         checkNamePrompt(.bridgeStart)   // recordatorio; el audio arranca sin esperar
         // Siempre arrancar en modo intercom (cascos), salvo walkie/música auto.
@@ -2022,14 +2044,12 @@ final class NetworkBridgeController: ObservableObject {
         if walkieMode {
             audioQueue.async { [weak self] in
                 guard let self else { return }
-                self.configureSessionForWalkie()
-                do {
-                    try self.audioIO.start()
+                self.startAudioWithRetry(sessionOK: self.configureSessionForWalkie(),
+                                         reconfigure: { [weak self] in self?.configureSessionForWalkie() ?? false },
+                                         onStarted: {
                     DispatchQueue.main.async { self.setTransmitting(true) }
                     self.log.info(.audioSession, "Walkie-talkie iniciado (altavoz del teléfono)")
-                } catch {
-                    self.log.error(.audioSession, "No se pudo iniciar walkie: \(error.localizedDescription)")
-                }
+                })
             }
             return
         }
@@ -2075,19 +2095,86 @@ final class NetworkBridgeController: ObservableObject {
             // (menor latencia) desde el arranque, no el .voiceChat de intercom.
             let airPodsActive = (self.audioSession.availableInputs ?? [])
                 .contains { Self.isPremiumAppleHeadset($0.portName) }
-            self.configureAudioSession(forAirPods: airPodsActive)
-            do {
-                try self.audioIO.start()
+            self.startAudioWithRetry(sessionOK: self.configureAudioSession(forAirPods: airPodsActive),
+                                     reconfigure: { [weak self] in self?.configureAudioSession(forAirPods: airPodsActive) ?? false },
+                                     onStarted: { [weak self] in
+                guard let self else { return }
                 self.log.info(.audioSession, "AudioIO iniciado\(airPodsActive ? " (AirPods, baja latencia)" : "")")
                 self.refreshInputs()
                 if self.pendingMicOpen {
                     self.pendingMicOpen = false
                     DispatchQueue.main.async { self.setTransmitting(true) }
                 }
-            } catch {
-                self.log.error(.audioSession, "No se pudo iniciar AudioIO: \(error.localizedDescription)")
-            }
+            })
         }
+    }
+
+    // MARK: - Arranque del motor con reintentos
+    /// Intentos totales y espera entre ellos al arrancar el motor (ajustable en pruebas).
+    var audioStartMaxAttempts = 3
+    var audioRetryDelay: TimeInterval = 0.4
+    /// Arranca (o reinicia) `audioIO` solo si la sesión quedó activa. Si la sesión falló o el motor lanza error
+    /// (p. ej. entrada en 0 Hz), reintenta con espera, reconfigurando la sesión antes de cada intento.
+    /// Se llama desde `audioQueue`. `shouldContinue` decide si siguen los reintentos (por defecto, bridge en marcha).
+    func startAudioWithRetry(restart: Bool = false, sessionOK: Bool, reconfigure: @escaping () -> Bool,
+                             onStarted: (() -> Void)? = nil, attempt: Int = 1,
+                             shouldContinue: (() -> Bool)? = nil) {
+        let keepGoing = shouldContinue ?? { [weak self] in self?.isRunning ?? false }
+        if attempt > 1, audioIO.isRunning { onStarted?(); return }   // otro camino ya lo arrancó
+        if sessionOK {
+            do {
+                if restart { try audioIO.restart() } else { try audioIO.start() }
+                if attempt > 1 { log.info(.audioSession, "Audio recuperado en el intento \(attempt) de \(audioStartMaxAttempts)") }
+                onStarted?()
+                return
+            } catch {
+                log.error(.audioSession, "No se pudo iniciar AudioIO (intento \(attempt)/\(audioStartMaxAttempts)): \(Self.describe(error))")
+            }
+        } else {
+            log.warning(.audioSession, "Sesión de audio sin activar (intento \(attempt)/\(audioStartMaxAttempts)): no se arranca el motor")
+        }
+        guard attempt < audioStartMaxAttempts else {
+            log.error(.audioSession, "Audio sin arrancar tras \(attempt) intentos")
+            logAudioDiagnostics("fallo de arranque")
+            return
+        }
+        audioQueue.asyncAfter(deadline: .now() + audioRetryDelay) { [weak self] in
+            guard let self, keepGoing() else { return }
+            self.startAudioWithRetry(restart: restart, sessionOK: reconfigure(), reconfigure: reconfigure,
+                                     onStarted: onStarted, attempt: attempt + 1, shouldContinue: shouldContinue)
+        }
+    }
+    /// El usuario concedió el micrófono con el bridge ya en marcha: reintenta el arranque si el motor sigue parado.
+    private func retryAudioAfterMicPermission() {
+        guard isRunning, !audioIO.isRunning else { return }
+        if walkieMode {
+            log.info(.audioSession, "Permiso de micrófono concedido: reintentando audio (walkie)")
+            startAudioWithRetry(sessionOK: configureSessionForWalkie(),
+                                reconfigure: { [weak self] in self?.configureSessionForWalkie() ?? false },
+                                onStarted: { DispatchQueue.main.async { self.setTransmitting(true) } })
+        } else if !autoMusicMode && outputTarget == .headset {
+            log.info(.audioSession, "Permiso de micrófono concedido: reintentando audio")
+            let premium = (audioSession.availableInputs ?? []).contains { Self.isPremiumAppleHeadset($0.portName) }
+            startAudioWithRetry(sessionOK: configureAudioSession(forAirPods: premium),
+                                reconfigure: { [weak self] in self?.configureAudioSession(forAirPods: premium) ?? false },
+                                onStarted: { [weak self] in self?.refreshInputs() })
+        }
+    }
+    /// Permiso de micrófono y disponibilidad de entrada (diagnóstico del 0 Hz de build 32).
+    private func logAudioDiagnostics(_ context: String) {
+        let perm: String
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: perm = "concedido"
+        case .denied: perm = "denegado"
+        case .undetermined: perm = "sin decidir"
+        @unknown default: perm = "desconocido"
+        }
+        log.info(.audioSession, "Diagnóstico de audio (\(context)): recordPermission=\(perm), isInputAvailable=\(audioSession.isInputAvailable)")
+    }
+    /// Descripción con dominio y código NSError (los errores de AVAudioSession solo dicen "activation failed").
+    static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        return "\(error.localizedDescription) [\(ns.domain) \(ns.code)]"
     }
 
     /// Refresca la lista de entradas disponibles y la entrada activa.
@@ -2246,18 +2333,22 @@ final class NetworkBridgeController: ObservableObject {
             guard let self else { return }
             // Sesión de voz optimizada para AirPods (.videoChat, menor latencia),
             // sin modo llamada. Reinicia el motor para captar su formato.
-            self.configureAudioSession(forAirPods: true)
+            let sessionOK = self.configureAudioSession(forAirPods: true)
             // Salida al dispositivo Bluetooth (no al altavoz): .none deja que iOS
             // enrute a los AirPods, que son la ruta preferida conectada.
-            try? self.audioSession.overrideOutputAudioPort(.none)
-            try? self.audioIO.restart()
-            self.refreshInputs()
-            if self.isRunning {
-                DispatchQueue.main.async {
-                    self.setTransmitting(true)
-                    self.log.info(.audioRoute, "AirPods: micrófono abierto, sin modo llamada (baja latencia)")
+            if sessionOK { try? self.audioSession.overrideOutputAudioPort(.none) }
+            self.startAudioWithRetry(restart: true, sessionOK: sessionOK,
+                                     reconfigure: { [weak self] in self?.configureAudioSession(forAirPods: true) ?? false },
+                                     onStarted: { [weak self] in
+                guard let self else { return }
+                self.refreshInputs()
+                if self.isRunning {
+                    DispatchQueue.main.async {
+                        self.setTransmitting(true)
+                        self.log.info(.audioRoute, "AirPods: micrófono abierto, sin modo llamada (baja latencia)")
+                    }
                 }
-            }
+            })
         }
     }
 
@@ -2322,10 +2413,6 @@ final class NetworkBridgeController: ObservableObject {
         log.info(.bridge, "NetworkBridge detenido")
     }
 
-    /// Reinicia el motor de audio (tras cambiar la configuración de sesión).
-    private func audioIOReconfigure() throws {
-        try audioIO.restart()
-    }
 
     /// Push-to-talk: solo se transmite mientras esté activo.
     func setTransmitting(_ transmitting: Bool) {
@@ -2450,7 +2537,7 @@ final class NetworkBridgeController: ObservableObject {
         DispatchQueue.main.async { self.coexistWithOtherAudio = false }
         audioQueue.async { [weak self] in
             guard let self else { return }
-            self.configureAudioSession()
+            let sessionOK = self.configureAudioSession()
 
             // Buscar un puerto de entrada Bluetooth HFP y fijarlo.
             let inputs = self.audioSession.availableInputs ?? []
@@ -2464,7 +2551,8 @@ final class NetworkBridgeController: ObservableObject {
             } else {
                 self.log.warning(.audioRoute, "No hay puerto Bluetooth HFP disponible. ¿El intercom está en modo teléfono?")
             }
-            try? self.audioIO.restart()
+            self.startAudioWithRetry(restart: true, sessionOK: sessionOK,
+                                     reconfigure: { [weak self] in self?.configureAudioSession() ?? false })
             self.refreshInputs()
         }
     }
@@ -2516,10 +2604,13 @@ final class NetworkBridgeController: ObservableObject {
                 self.audioIO.stop()   // suelta el micrófono → música full por A2DP
                 self.log.info(.audioSession, "Foco: MÚSICA (A2DP, mic liberado)")
             case .voice:
-                self.configureAudioSession()   // playAndRecord + HFP + duck
-                try? self.audioIO.start()
-                self.refreshInputs()
-                self.log.info(.audioSession, "Foco: VOZ (HFP, mic activo)")
+                // playAndRecord + HFP + duck
+                self.startAudioWithRetry(sessionOK: self.configureAudioSession(),
+                                         reconfigure: { [weak self] in self?.configureAudioSession() ?? false },
+                                         onStarted: { [weak self] in
+                    self?.refreshInputs()
+                    self?.log.info(.audioSession, "Foco: VOZ (HFP, mic activo)")
+                })
             }
         }
     }
@@ -2558,7 +2649,9 @@ final class NetworkBridgeController: ObservableObject {
     /// .videoChat, que en iOS da a los AirPods un canal de voz de menor latencia
     /// y mejor códec que el .voiceChat clásico. Para intercoms de moto baratos
     /// mantenemos .voiceChat (más compatible con su HFP).
-    private func configureAudioSession(forAirPods: Bool = false) {
+    /// Devuelve false si la sesión no quedó activa: los llamadores no deben arrancar el motor.
+    @discardableResult
+    private func configureAudioSession(forAirPods: Bool = false) -> Bool {
         do {
             let bluetoothOption: AVAudioSession.CategoryOptions
             if #available(iOS 18.0, *) {
@@ -2589,8 +2682,10 @@ final class NetworkBridgeController: ObservableObject {
             try audioSession.setActive(true, options: [])
             if forAirPods && plan.forceHFPInput { forcePreferredHFPInput() }
             log.info(.audioSession, "AudioSession lista (modo=\(plan.mode.rawValue), SR=\(Int(audioSession.sampleRate)), coexistir=\(coexistWithOtherAudio), IOBuf=\(String(format: "%.1fms", audioSession.ioBufferDuration*1000)))")
+            return true
         } catch {
-            log.error(.audioSession, "Error configurando AudioSession: \(error.localizedDescription)")
+            log.error(.audioSession, "Error configurando AudioSession: \(Self.describe(error))")
+            return false
         }
     }
 

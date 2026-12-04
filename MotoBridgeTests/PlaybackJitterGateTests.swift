@@ -188,6 +188,33 @@ final class AudioIOInputFormatTests: XCTestCase {
         XCTAssertFalse(io.isRunning)
     }
 
+    /// Build 32: tras un arranque fallido con la entrada en 0 Hz se recrea el engine y el siguiente start() parte de cero.
+    func testStartRecoversByRecreatingEngineAfterInvalidInput() {
+        let io = AudioIO()
+        var calls = 0
+        // 0 Hz en el arranque y en la comprobación posterior al fallo; válido desde el siguiente arranque.
+        io.inputFormatProvider = { _ in calls += 1; return calls <= 2 ? (0, 0) : (16_000, 1) }
+        let first = ObjectIdentifier(io.engine)
+        XCTAssertThrowsError(try io.start()) { XCTAssertEqual($0 as? AudioIOError, .invalidInputFormat) }
+        XCTAssertFalse(io.isRunning)
+        XCTAssertEqual(io.engineRecreations, 1)
+        XCTAssertNotEqual(ObjectIdentifier(io.engine), first, "el engine debe ser uno nuevo")
+        // Segundo intento: ya no falla por formato (en el simulador el motor puede no arrancar por otra causa).
+        do { try io.start(); XCTAssertTrue(io.isRunning); io.stop() } catch {
+            XCTAssertNotEqual(error as? AudioIOError, .invalidInputFormat)
+        }
+        XCTAssertEqual(io.engineRecreations, 1, "con la entrada válida no se vuelve a recrear")
+    }
+    /// Si el formato ya es válido tras limpiar, se conserva el mismo engine.
+    func testFailedStartKeepsEngineWhenInputRecovers() {
+        let io = AudioIO()
+        var calls = 0
+        io.inputFormatProvider = { _ in calls += 1; return calls == 1 ? (0, 0) : (16_000, 1) }
+        let first = ObjectIdentifier(io.engine)
+        XCTAssertThrowsError(try io.start())
+        XCTAssertEqual(io.engineRecreations, 0)
+        XCTAssertEqual(ObjectIdentifier(io.engine), first)
+    }
     /// Regresión build 26: soltar los emisores con un nodo ya desconectado del engine abortaba por NSException.
     func testResetPendingBuffersToleratesNodeDetachedFromEngine() {
         let io = AudioIO()

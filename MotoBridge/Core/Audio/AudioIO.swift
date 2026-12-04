@@ -56,7 +56,10 @@ final class AudioIO {
     var onVoiceStateChange: ((Bool) -> Void)?
     private var lastVoiceState = false
 
-    let engine = AVAudioEngine()
+    /// Se sustituye por uno nuevo si un arranque fallido lo deja con la entrada en 0 Hz (ver `recreateEngine`).
+    private(set) var engine = AVAudioEngine()
+    /// Veces que se recreó el engine tras un arranque fallido (diagnóstico y pruebas).
+    private(set) var engineRecreations = 0
 
     /// Formato en el que viaja el audio por la red.
     private let networkFormat: AVAudioFormat
@@ -109,6 +112,11 @@ final class AudioIO {
             channels: Self.networkChannels,
             interleaved: true
         )!
+        observeConfigurationChanges()
+    }
+    /// El observer queda ligado al engine concreto; hay que repetirlo al recrearlo.
+    private func observeConfigurationChanges() {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
         ) { [weak self] _ in self?.handleConfigurationChange() }
@@ -141,6 +149,38 @@ final class AudioIO {
         lifecycleLock.lock(); defer { lifecycleLock.unlock() }
         startAttempts += 1
         guard !isRunning else { return }
+        do { try startEngine() } catch {
+            recoverFromFailedStart()
+            throw error
+        }
+    }
+    /// Deja el engine limpio tras un arranque fallido (el siguiente intento parte de cero) y, si la entrada
+    /// sigue en 0 Hz, lo sustituye por uno nuevo: el compartido quedaba con voice processing en mal estado.
+    private func recoverFromFailedStart() {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        resetPendingBuffers()   // con el engine ya parado, como en stop()
+        engine.reset()
+        try? engine.inputNode.setVoiceProcessingEnabled(false)
+        try? engine.outputNode.setVoiceProcessingEnabled(false)
+        let fmt = inputFormatProvider(self)
+        if !Self.isUsableInputFormat(sampleRate: fmt.sampleRate, channels: fmt.channels) {
+            recreateEngine()
+        }
+    }
+    /// Sustituye el AVAudioEngine. Primero se paran y sueltan los nodos del engine viejo (engine.stop antes de
+    /// detach, y detach solo si el nodo sigue en él, fa410c8); los nodos de reproducción se recrean al llegar audio.
+    private func recreateEngine() {
+        engine.stop()
+        resetPendingBuffers()
+        engine = AVAudioEngine()
+        engineRecreations += 1
+        captureConverter = nil
+        captureRemainder = Data()
+        observeConfigurationChanges()
+        log.warning(.audioSession, "AVAudioEngine recreado (#\(engineRecreations)): la entrada seguía inválida tras el fallo de arranque")
+    }
+    private func startEngine() throws {
 
         // Cancelación de eco (AEC) nativa de iOS. Permite manos libres
         // bidireccional a la vez sin acoples/eco. Debe activarse antes de tocar

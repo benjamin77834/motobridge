@@ -302,6 +302,51 @@ final class IOSCodecSendPathTests: XCTestCase {
     }
 }
 /// Reporte "el botón de apagado no apaga la app": shutdown() detiene el bridge y no vuelve a arrancar solo.
+/// Build 32: el motor no debe arrancar con la sesión sin activar, y los fallos se reintentan.
+@MainActor
+final class AudioStartRetryTests: XCTestCase {
+    private func waitForQueue(_ c: NetworkBridgeController, seconds: TimeInterval) {
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+    func testFailedSessionNeverStartsEngine() {
+        let c = NetworkBridgeController.shared
+        let (savedDelay, savedMax) = (c.audioRetryDelay, c.audioStartMaxAttempts)
+        c.audioRetryDelay = 0.01; c.audioStartMaxAttempts = 3
+        defer { c.audioRetryDelay = savedDelay; c.audioStartMaxAttempts = savedMax }
+        let before = c.audioIO.startAttempts
+        let lock = NSLock(); var reconfigures = 0; var started = false
+        c.startAudioWithRetry(sessionOK: false,
+                              reconfigure: { lock.lock(); reconfigures += 1; lock.unlock(); return false },
+                              onStarted: { started = true },
+                              shouldContinue: { true })
+        waitForQueue(c, seconds: 0.5)
+        lock.lock(); defer { lock.unlock() }
+        XCTAssertEqual(reconfigures, 2, "reintenta la sesión hasta agotar los intentos")
+        XCTAssertFalse(started)
+        XCTAssertEqual(c.audioIO.startAttempts, before, "audioIO.start() no debe llamarse con la sesión fallida")
+    }
+    func testRetryStartsEngineOnceSessionRecovers() {
+        let c = NetworkBridgeController.shared
+        let (savedDelay, savedMax) = (c.audioRetryDelay, c.audioStartMaxAttempts)
+        c.audioRetryDelay = 0.01; c.audioStartMaxAttempts = 3
+        defer { c.audioRetryDelay = savedDelay; c.audioStartMaxAttempts = savedMax }
+        let before = c.audioIO.startAttempts
+        c.startAudioWithRetry(sessionOK: false, reconfigure: { true }, shouldContinue: { true })
+        waitForQueue(c, seconds: 0.5)
+        XCTAssertGreaterThan(c.audioIO.startAttempts, before, "con la sesión recuperada se intenta arrancar el motor")
+        c.audioIO.stop()
+    }
+    func testRetryStopsWhenBridgeIsNotRunning() {
+        let c = NetworkBridgeController.shared
+        let (savedDelay, savedMax) = (c.audioRetryDelay, c.audioStartMaxAttempts)
+        c.audioRetryDelay = 0.01; c.audioStartMaxAttempts = 3
+        defer { c.audioRetryDelay = savedDelay; c.audioStartMaxAttempts = savedMax }
+        var reconfigures = 0
+        c.startAudioWithRetry(sessionOK: false, reconfigure: { reconfigures += 1; return true }, shouldContinue: { false })
+        waitForQueue(c, seconds: 0.3)
+        XCTAssertEqual(reconfigures, 0)
+    }
+}
 @MainActor
 final class BridgeShutdownTests: XCTestCase {
     func testShutdownStopsBridgeAndReleasesAudio() {
