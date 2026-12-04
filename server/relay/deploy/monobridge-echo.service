@@ -1,0 +1,23 @@
+[Unit]
+Description=Mono Bridge Reviewer Echo bot
+After=monobridge-relay.service
+Wants=monobridge-relay.service
+[Service]
+User=relay
+Group=relay
+Environment=ECHO_RELAY_HOST=127.0.0.1
+Environment=ECHO_RELAY_PORT=47800
+# ECHO_GROUP_CODE vive solo en este archivo del servidor (root:relay, 640), nunca en el repo.
+EnvironmentFile=/etc/monobridge-relay/echo.env
+ExecStart=/usr/bin/python3 /opt/monobridge-relay/echo_bot.py
+Restart=always
+RestartSec=3
+MemoryMax=48M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadOnlyPaths=/etc/monobridge-relay
+[Install]
+WantedBy=multi-user.target
