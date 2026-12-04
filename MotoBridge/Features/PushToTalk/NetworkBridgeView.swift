@@ -30,6 +30,9 @@ struct NetworkBridgeView: View {
                 if controller.micPermissionDenied {
                     micDeniedBanner
                 }
+                if !controller.unknownCodecRiders.isEmpty {
+                    unknownCodecBanner
+                }
                 statusCard          // estado + iniciar/detener
                 nearbyDevicesCard   // dispositivos cercanos: toca para conectar (tipo Bluetooth)
                 radarCard           // LED de cercanía de cada rider
@@ -100,9 +103,9 @@ struct NetworkBridgeView: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button(role: .destructive) {
-                    controller.shutdownAndExit()
+                    controller.shutdown()
                 } label: {
-                    Label("Cerrar", systemImage: "power")
+                    Label("Apagar", systemImage: "power")
                         .foregroundStyle(.red)
                 }
             }
@@ -408,6 +411,11 @@ struct NetworkBridgeView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(controller.isRunning ? .red : .green)
+            if controller.isShutDown {
+                Text("Apagado: bridge, red y audio detenidos. El micrófono está libre.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .cardStyle()
     }
@@ -1199,6 +1207,14 @@ struct NetworkBridgeView: View {
         .cardStyle()
     }
 
+    private var unknownCodecBanner: some View {
+        Label("\(controller.unknownCodecRiders.joined(separator: ", ")) manda un códec que este teléfono no entiende (versión distinta de la app). Pídele que actualice, o usa «Sin comprimir».", systemImage: "exclamationmark.triangle.fill")
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Color.orange.opacity(0.2))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
     private var micDeniedBanner: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Micrófono denegado: los demás no te oirán. Actívalo en Ajustes → Mono Bridge → Micrófono.", systemImage: "mic.slash.fill")
@@ -1236,6 +1252,19 @@ struct NetworkBridgeView: View {
                     Text("Audio de \(r.name)").foregroundStyle(.secondary)
                     Spacer()
                     Text("local \(r.local) · internet \(r.internet) · dup \(r.duplicates)")
+                }
+            }
+            if !controller.sentCodecText.isEmpty {
+                HStack {
+                    Text("Envías").foregroundStyle(.secondary)
+                    Spacer(); Text(controller.sentCodecText)
+                }
+            }
+            ForEach(controller.riderCodecStats) { r in
+                HStack {
+                    Text("Códec de \(r.name)").foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(r.codec) · \(r.decoded) ok · \(r.failed) fallos")
                 }
             }
             ForEach(multipeerMetrics.entries.prefix(3)) { e in

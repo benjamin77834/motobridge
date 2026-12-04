@@ -5,6 +5,18 @@ import CryptoKit
 #endif
 
 /// Códecs de audio: ADPCM IMA (vectores idénticos en iOS, Mac y Android), Opus a 20 ms, ReceiveDecoder.
+final class ReceiveDecoderStatsTests: XCTestCase {
+    func testStatsCountPerSourceAndFlagUnknownCodec() {
+        let rd = ReceiveDecoder()
+        let adpcm = AdpcmCodec(); let pcm = Data(count: 640)
+        let good = Data([AudioCodecId.adpcm.rawValue]) + adpcm.encode(pcm)!
+        for _ in 0..<3 { XCTAssertNotNil(rd.decode(packet: good, source: "a")) }
+        XCTAssertNil(rd.decode(packet: Data([0x7F, 1, 2, 3]), source: "b"))
+        let s = rd.statsSnapshot()
+        XCTAssertEqual(s["a"], ReceiveDecoder.SourceStats(lastCodec: 0x02, decoded: 3, failed: 0, unknown: 0))
+        XCTAssertEqual(s["b"], ReceiveDecoder.SourceStats(lastCodec: 0x7F, decoded: 0, failed: 1, unknown: 1))
+    }
+}
 final class CodecTests: XCTestCase {
     static let v1: [Int16] = [0, 100, -100, 1000, -1000, 32767, -32768, 0]
     static let v2: [Int16] = (0..<320).map { Int16(($0 * 997) % 8001 - 4000) }
@@ -125,3 +137,149 @@ final class CodecTests: XCTestCase {
         }
     }
 }
+#if os(iOS)
+import AVFoundation
+/// Reporte "no funciona la compresión en iPhone": el códec elegido llega al paquete saliente, y el receptor lo decodifica.
+final class IOSCodecSendPathTests: XCTestCase {
+    /// 100 ms de seno a 16 kHz mono Float32 (lo que entrega el tap tras convertir): 5 tramas de 20 ms.
+    private func captureBuffer(offset: Int) -> AVAudioPCMBuffer {
+        let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+        let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 1600)!
+        b.frameLength = 1600
+        for i in 0..<1600 {
+            let t = Double(offset + i) / 16000
+            b.floatChannelData![0][i] = Float(0.06 * sin(2 * .pi * 220 * t) + 0.02 * sin(2 * .pi * 660 * t))  // x3 de captureGain: sin recorte
+        }
+        return b
+    }
+    private func capture(_ choice: AudioCodecChoice) -> [Data] {
+        let io = AudioIO()
+        io.voiceEnhancementEnabled = false
+        io.dataSaverEnabled = false
+        io.codecChoice = choice
+        io.isTransmitting = true
+        var out: [Data] = []
+        io.onCapturedAudio = { out.append($0) }
+        for k in 0..<3 { io.handleCapturedBuffer(captureBuffer(offset: k * 1600)) }
+        return out
+    }
+    func testSelectedCodecIsUsedAfterSplittingInto20msFrames() throws {
+        for (choice, id, maxBytes, exact) in [(AudioCodecChoice.pcm, UInt8(0x00), 641, true),
+                                              (.adpcm, UInt8(0x02), 165, true),
+                                              (.opus, UInt8(0x01), 120, false)] {
+            if choice == .opus { try XCTSkipUnless(OpusCodec().isReady, "Opus no disponible") }
+            let packets = capture(choice)
+            XCTAssertEqual(packets.count, 15, "\(choice): 3 bloques de 100 ms = 15 tramas de 20 ms")
+            let rd = ReceiveDecoder()
+            for p in packets {
+                XCTAssertEqual(p.first, id, "\(choice): byte de códec")
+                if exact { XCTAssertEqual(p.count, maxBytes, "\(choice): bytes por trama") }
+                else { XCTAssertLessThanOrEqual(p.count, maxBytes, "\(choice): bytes por trama"); XCTAssertGreaterThan(p.count, 2) }
+                XCTAssertEqual(rd.decode(packet: p, source: "tx")?.count, 640, "\(choice): el receptor entrega 320 muestras")
+            }
+        }
+    }
+    func testChangingCodecWhileCapturingNeverMislabelsPackets() {
+        let io = AudioIO()
+        io.voiceEnhancementEnabled = false; io.dataSaverEnabled = false; io.isTransmitting = true
+        let lock = NSLock(); var packets: [Data] = []
+        io.onCapturedAudio = { lock.lock(); packets.append($0); lock.unlock() }
+        let done = expectation(description: "capture")
+        DispatchQueue.global().async {
+            for k in 0..<60 { io.handleCapturedBuffer(self.captureBuffer(offset: k * 1600)) }
+            done.fulfill()
+        }
+        for i in 0..<200 { io.codecChoice = [.pcm, .adpcm, .opus][i % 3]; usleep(200) }
+        wait(for: [done], timeout: 20)
+        let rd = ReceiveDecoder()
+        lock.lock(); defer { lock.unlock() }
+        XCTAssertFalse(packets.isEmpty)
+        for p in packets { XCTAssertEqual(rd.decode(packet: p, source: "tx")?.count, 640, "paquete con id \(p[0]) y \(p.count) B no decodifica") }
+    }
+    /// Sin motor de audio (el simulador no lo arranca): lo que el receptor entrega al jitter buffer conserva la señal.
+    func testDecodedSignalKeepsEnergyPerCodec() throws {
+        func rms(_ d: Data) -> Double {
+            let n = d.count / 2; var sum = 0.0
+            d.withUnsafeBytes { r in for v in r.bindMemory(to: Int16.self) { let x = Double(v); sum += x * x } }
+            return (sum / Double(n)).squareRoot()
+        }
+        var ref = 0.0
+        for choice in [AudioCodecChoice.pcm, .adpcm, .opus] {
+            if choice == .opus { try XCTSkipUnless(OpusCodec().isReady, "Opus no disponible") }
+            let rd = ReceiveDecoder()
+            // El decodificador ve el flujo desde la 1.ª trama (un Opus que entra a mitad tarda >200 ms en llegar al nivel).
+            let out = capture(choice).compactMap { rd.decode(packet: $0, source: "a") }.dropFirst(2)
+            XCTAssertEqual(out.count, 13, "\(choice)")
+            let e = out.map(rms).reduce(0, +) / Double(out.count)
+            if choice == .pcm { ref = e }
+            XCTAssertGreaterThan(e, 500, "\(choice): no es silencio")
+            XCTAssertEqual(e, ref, accuracy: ref * 0.35, "\(choice): energía parecida a PCM")
+        }
+    }
+    /// Punta a punta en un mismo proceso: emisor (codec elegido) -> paquete -> AudioIO receptor (decodifica por byte,
+    /// jitter buffer por fuente). Exige que lleguen niveles de audio y que no se descarte ningún paquete.
+    func testEndToEndSenderToReceiverPlaybackPerCodec() throws {
+        for choice in AudioCodecChoice.allCases {
+            if choice == .opus { try XCTSkipUnless(OpusCodec().isReady, "Opus no disponible") }
+            let packets = capture(choice)
+            let rx = AudioIO()
+            rx.inputFormatProvider = { _ in (16_000, 1) }
+            do { try rx.start() } catch { throw XCTSkip("Motor de audio no arranca en este entorno: \(error)") }
+            defer { rx.stop() }
+            let lock = NSLock(); var levels: [Float] = []; var dropped = 0
+            rx.onReceivedLevel = { lock.lock(); levels.append($0); lock.unlock() }
+            rx.onPacketDropped = { lock.lock(); dropped += 1; lock.unlock() }
+            for p in packets { rx.playReceivedAudio(p, from: "tx-\(choice.rawValue)") }
+            lock.lock(); defer { lock.unlock() }
+            XCTAssertEqual(levels.count, packets.count, "\(choice): cada paquete se decodifica y entra al jitter buffer")
+            XCTAssertGreaterThan(levels.max() ?? 0, 0.05, "\(choice): el audio decodificado no es silencio")
+            XCTAssertEqual(dropped, 0, "\(choice): sin descartes")
+        }
+    }
+    @MainActor
+    func testSelectorAppliesToEncoderAndIsPersisted() {
+        let c = NetworkBridgeController.shared
+        let saved = c.audioCodec
+        defer { c.audioCodec = saved }
+        for choice in AudioCodecChoice.allCases {
+            c.audioCodec = choice
+            XCTAssertEqual(UserDefaults.standard.string(forKey: "audioCodec"), choice.rawValue)
+            XCTAssertEqual(c.audioIO.codecChoice, choice)
+            if choice != .opus || OpusCodec().isReady { XCTAssertEqual(c.audioIO.codec.codecId, choice == .pcm ? 0 : choice == .opus ? 1 : 2) }
+        }
+    }
+}
+/// Reporte "el botón de apagado no apaga la app": shutdown() detiene el bridge y no vuelve a arrancar solo.
+@MainActor
+final class BridgeShutdownTests: XCTestCase {
+    func testShutdownStopsBridgeAndReleasesAudio() {
+        let c = NetworkBridgeController.shared
+        let savedCK = c.useCallKit
+        c.useCallKit = false
+        defer { c.useCallKit = savedCK }
+        c.start()
+        XCTAssertTrue(c.isRunning)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        c.shutdown()
+        XCTAssertFalse(c.isRunning)
+        XCTAssertTrue(c.isShutDown)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        // Una activación tardía de CallKit no debe reabrir el motor de audio (no depende de que el motor arranque).
+        let before = c.audioIO.startAttempts
+        CallKitManager.shared.onActivateAudio?()
+        RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+        XCTAssertEqual(c.audioIO.startAttempts, before, "audioIO.start() no debe llamarse tras apagar")
+        XCTAssertFalse(c.audioIO.isRunning)
+        XCTAssertFalse(c.isRunning, "no se reinicia solo")
+    }
+    func testShutdownWhenAlreadyStoppedIsHarmless() {
+        let c = NetworkBridgeController.shared
+        if c.isRunning { c.stop() }
+        c.shutdown()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertFalse(c.isRunning)
+        XCTAssertFalse(c.audioIO.isRunning)
+    }
+}
+#endif

@@ -40,6 +40,8 @@ final class NetworkBridgeController: ObservableObject {
     @Published private(set) var mode: TransportMode = TransportMode(rawValue: UserDefaults.standard.string(forKey: "transportMode") ?? "") ?? .gateway
 
     @Published private(set) var isRunning = false
+    /// true tras pulsar "Apagar" (todo detenido y liberado); vuelve a false al iniciar el bridge. Nada lo reinicia solo.
+    @Published private(set) var isShutDown = false
     @Published private(set) var isTransmitting = false
     @Published private(set) var packetsSent = 0
     @Published private(set) var packetsReceived = 0
@@ -322,6 +324,26 @@ final class NetworkBridgeController: ObservableObject {
         var id: String { name }
     }
     @Published private(set) var riderAudioStats: [RiderAudioStats] = []
+    /// Diagnóstico de códec por rider (recibido) y de envío, para confirmar en campo el reporte "no funciona la compresión".
+    struct RiderCodecStats: Identifiable, Equatable {
+        let name: String
+        let codec: String
+        let decoded: Int, failed: Int, unknown: Int
+        var id: String { name }
+    }
+    @Published private(set) var riderCodecStats: [RiderCodecStats] = []
+    @Published private(set) var sentCodecText: String = ""
+    /// Riders que mandan un códec que este teléfono no entiende (probable versión vieja o futura).
+    @Published private(set) var unknownCodecRiders: [String] = []
+    private var neighborNames: [String: String] = [:]
+    static func codecName(_ id: UInt8) -> String {
+        switch AudioCodecId(rawValue: id) {
+        case .pcm: return "PCM"
+        case .opus: return "Opus"
+        case .adpcm: return "ADPCM"
+        case nil: return String(format: "desconocido 0x%02X", id)
+        }
+    }
     @Published private(set) var internetStatusText: String = ""
     private var internetCodeInvalid = false
     private var internetApplyWork: DispatchWorkItem?
@@ -435,6 +457,28 @@ final class NetworkBridgeController: ObservableObject {
         }
         t.sendAudio(data)
     }
+    private func refreshCodecDiagnostics() {
+        var byName: [String: RiderCodecStats] = [:]
+        for (src, st) in audioIO.receiveCodecStats() {
+            let name = neighborNames[src] ?? (src.isEmpty ? "—" : src)
+            let prev = byName[name]
+            byName[name] = RiderCodecStats(name: name, codec: Self.codecName(st.lastCodec),
+                                           decoded: st.decoded + (prev?.decoded ?? 0), failed: st.failed + (prev?.failed ?? 0),
+                                           unknown: st.unknown + (prev?.unknown ?? 0))
+        }
+        let rows = byName.values.sorted { $0.name < $1.name }
+        if rows != riderCodecStats {
+            riderCodecStats = rows
+            for r in rows where r.failed > 0 {
+                log.warning(.audioSession, "Códec de \(r.name): \(r.codec), decodificadas=\(r.decoded) fallos=\(r.failed) desconocido=\(r.unknown)")
+            }
+        }
+        let unk = rows.filter { $0.unknown > 0 }.map { $0.name }
+        if unk != unknownCodecRiders { unknownCodecRiders = unk }
+        let bytes = audioIO.lastSentFrameBytes
+        let txt = bytes > 0 ? "\(Self.codecName(audioIO.lastSentCodecId)) · \(bytes) B/trama" : ""
+        if txt != sentCodecText { sentCodecText = txt }
+    }
     /// Actualiza el camino mostrado por rider y los datos usados. Corre en main cada 2 s.
     private func refreshInternetPathsAndUsage() {
         for i in riderSignals.indices {
@@ -459,6 +503,7 @@ final class NetworkBridgeController: ObservableObject {
                 log.info(.bridge, "Audio por camino: \(r.name) local=\(r.local) internet=\(r.internet) duplicados=\(r.duplicates)")
             }
         }
+        refreshCodecDiagnostics()
         sessionBytesLock.lock(); let sAudio = sessionSentRaw, rAudio = sessionReceivedRaw; sessionBytesLock.unlock()
         if sessionAudioBytesSent != sAudio { sessionAudioBytesSent = sAudio }
         if sessionAudioBytesReceived != rAudio { sessionAudioBytesReceived = rAudio }
@@ -930,7 +975,8 @@ final class NetworkBridgeController: ObservableObject {
         // activa el micrófono HFP del intercom, como en una llamada real).
         CallKitManager.shared.onActivateAudio = { [weak self] in
             self?.audioQueue.async {
-                guard let self else { return }
+                // Si el bridge ya se detuvo, la activación tardía de CallKit no debe reabrir el micrófono.
+                guard let self, self.isRunning else { return }
                 self.configureAudioSession()
                 try? self.audioIO.start()
                 self.refreshInputs()
@@ -1697,8 +1743,9 @@ final class NetworkBridgeController: ObservableObject {
                     }
                     capabilities.update(neighborId: neighborId, parsed: info, direct: hops == 0)
                 }
-                if let origin = info.originId {
-                    DispatchQueue.main.async { self.riderOrigins[info.name] = origin }
+                DispatchQueue.main.async {
+                    if let origin = info.originId { self.riderOrigins[info.name] = origin }
+                    if !neighborId.isEmpty { self.neighborNames[neighborId] = info.name }
                 }
                 if info.isLegacy { LegacyPeerCounter.shared.noteLegacy(name: info.name) }
                 noteRiderSeen(info.name, hops: hops,
@@ -1824,6 +1871,7 @@ final class NetworkBridgeController: ObservableObject {
     /// Configura la sesión de audio, arranca captura/reproducción y descubrimiento.
     func start() {
         guard !isRunning else { return }
+        isShutDown = false
         // Pedir permiso de micrófono si aún no se ha decidido. Se hace aquí (al
         // iniciar el bridge, acción explícita del usuario) y NO al abrir la app,
         // para no acceder al micrófono en frío (causa del crash al arranque).
@@ -2239,20 +2287,18 @@ final class NetworkBridgeController: ObservableObject {
         }
     }
 
-    /// Cierra el bridge, libera el audio y termina la app para no consumir
-    /// batería en segundo plano.
-    func shutdownAndExit() {
+    /// Botón de apagado: detiene el bridge por completo y libera motor de audio y sesión de audio
+    /// (se apaga el indicador del micrófono). iOS no permite que una app se cierre sola, así que ya no se llama
+    /// a exit(0): era lo que dejaba la app abierta cuando la cola de audio estaba ocupada.
+    func shutdown() {
         stop()
+        isShutDown = true
+        // Aunque el bridge ya estuviera detenido, asegurar motor parado y sesión liberada (idempotente).
         audioQueue.async { [weak self] in
             self?.audioIO.stop()
             self?.deactivateAudioSession()
-            // Dar un instante a que se liberen recursos y salir limpiamente.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                exit(0)
-            }
         }
     }
-
     // MARK: - Acciones para comandos de voz (App Intents / Siri)
 
     /// Arranca o detiene el bridge (comando de voz).

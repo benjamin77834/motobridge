@@ -135,8 +135,11 @@ final class AudioIO {
 
     // MARK: - Ciclo de vida
 
+    /// Veces que se pidió arrancar el motor (las pruebas lo usan: en el simulador el motor no llega a arrancar).
+    private(set) var startAttempts = 0
     func start() throws {
         lifecycleLock.lock(); defer { lifecycleLock.unlock() }
+        startAttempts += 1
         guard !isRunning else { return }
 
         // Cancelación de eco (AEC) nativa de iOS. Permite manos libres
@@ -232,7 +235,11 @@ final class AudioIO {
     /// se usa como medida de cercanía para el detector de rumbo (caliente/frío).
     var onReceivedLevel: ((Float) -> Void)?
 
-    private func handleCapturedBuffer(_ buffer: AVAudioPCMBuffer) {
+    /// Diagnóstico de envío: códec y bytes de la última trama enviada (se leen desde main; carrera benigna).
+    private(set) var lastSentCodecId: UInt8 = 0
+    private(set) var lastSentFrameBytes = 0
+    func receiveCodecStats() -> [String: ReceiveDecoder.SourceStats] { receiveDecoder.statsSnapshot() }
+    func handleCapturedBuffer(_ buffer: AVAudioPCMBuffer) {
         capturedBufferCount += 1
 
         // Nivel de entrada (funciona con el formato float del inputNode).
@@ -281,9 +288,12 @@ final class AudioIO {
                 if dataSaverEnabled { publishVoiceState(voiceGate.isActive) }
                 for f in toSend {
                     // Codificar (PCM/Opus/ADPCM) y anteponer 1 byte de códec.
-                    guard let payload = codec.encode(f) else { continue }
-                    var packet = Data([codec.codecId])
+                    // Una sola lectura de `codec`: el selector puede cambiarlo desde main entre encode y codecId.
+                    let c = codec
+                    guard let payload = c.encode(f) else { continue }
+                    var packet = Data([c.codecId])
                     packet.append(payload)
+                    lastSentCodecId = c.codecId; lastSentFrameBytes = packet.count
                     onCapturedAudio?(packet)
                 }
             }
