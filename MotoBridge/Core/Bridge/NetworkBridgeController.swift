@@ -37,6 +37,70 @@ struct IntercomSessionPlan: Equatable {
         IntercomSessionPlan(mode: .voiceChat, forceHFPInput: true)
     }
 }
+/// Mide cuánto tarda el hilo principal en responder a un ping lanzado desde una cola
+/// de fondo. Avisa si el retraso supera `threshold` y registra cuándo se recuperó.
+/// Sirve para distinguir un congelamiento de main de uno de MultipeerConnectivity.
+final class MainThreadWatchdog {
+    private let interval: TimeInterval
+    private let threshold: TimeInterval
+    private let queue = DispatchQueue(label: "motobridge.main-watchdog", qos: .utility)
+    private let lock = NSLock()
+    private var timer: DispatchSourceTimer?
+    private var pingSentAt: Date?
+    private var reported = false
+    /// Cuántos avisos de bloqueo se han registrado (para pruebas).
+    private(set) var blockedReports = 0
+
+    init(interval: TimeInterval = 0.5, threshold: TimeInterval = 1.0) {
+        self.interval = interval
+        self.threshold = threshold
+    }
+
+    func start() {
+        lock.lock(); defer { lock.unlock() }
+        guard timer == nil else { return }
+        pingSentAt = nil; reported = false
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + interval, repeating: interval)
+        t.setEventHandler { [weak self] in self?.tick() }
+        timer = t
+        t.resume()
+    }
+
+    func stop() {
+        lock.lock(); defer { lock.unlock() }
+        timer?.cancel(); timer = nil
+        pingSentAt = nil; reported = false
+    }
+
+    private func tick() {
+        lock.lock()
+        guard timer != nil else { lock.unlock(); return }
+        if let sent = pingSentAt {
+            let ms = Int(Date().timeIntervalSince(sent) * 1000)
+            let warn = Date().timeIntervalSince(sent) > threshold
+            if warn { reported = true; blockedReports += 1 }
+            lock.unlock()
+            if warn { Logger.shared.warning(.bridge, "Hilo principal bloqueado \(ms) ms") }
+            return
+        }
+        let sent = Date()
+        pingSentAt = sent
+        lock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let was = self.reported
+            if self.pingSentAt == sent { self.pingSentAt = nil; self.reported = false }
+            self.lock.unlock()
+            if was {
+                let ms = Int(Date().timeIntervalSince(sent) * 1000)
+                Logger.shared.info(.bridge, "Hilo principal se recuperó tras \(ms) ms")
+            }
+        }
+    }
+}
+
 final class NetworkBridgeController: ObservableObject {
 
     /// Instancia compartida, para que los App Intents (Siri) puedan controlar
@@ -71,6 +135,8 @@ final class NetworkBridgeController: ObservableObject {
     /// con cualquiera sin que el usuario tenga que elegir el canal correcto.
     @Published private(set) var mode: TransportMode = TransportMode(rawValue: UserDefaults.standard.string(forKey: "transportMode") ?? "") ?? .gateway
 
+    /// Vigila que el hilo principal no se congele mientras el bridge corre.
+    let mainWatchdog = MainThreadWatchdog()
     @Published private(set) var isRunning = false
     /// true tras pulsar "Apagar" (todo detenido y liberado); vuelve a false al iniciar el bridge. Nada lo reinicia solo.
     @Published private(set) var isShutDown = false
@@ -2147,6 +2213,7 @@ final class NetworkBridgeController: ObservableObject {
     func start() {
         guard !isRunning else { return }
         isShutDown = false
+        mainWatchdog.start()
         // Pedir permiso de micrófono si aún no se ha decidido. Se hace aquí (al
         // iniciar el bridge, acción explícita del usuario) y NO al abrir la app,
         // para no acceder al micrófono en frío (causa del crash al arranque).
@@ -2539,6 +2606,7 @@ final class NetworkBridgeController: ObservableObject {
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        mainWatchdog.stop()
         intercomWork?.cancel()
         UIApplication.shared.isIdleTimerDisabled = false
         remoteControl.stop()

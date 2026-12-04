@@ -13,6 +13,10 @@ enum MultipeerInvitePolicy {
     static let backoffSteps: [TimeInterval] = [1, 2, 4, 5]
     /// Tiempo durante el que una invitación entrante reciente suprime la propia.
     static let inboundSuppression: TimeInterval = 12
+    /// Ventana de supresión en iPhone/iPad: una invitación del que invita dura hasta
+    /// `invitationTimeout` (+ margen), así que la supresión debe cubrirla entera.
+    /// `inboundSuppression` (12 s) no cambia porque el Mac usa el valor por defecto.
+    static let inboundSuppressionIOS: TimeInterval = invitationTimeout + safetyMargin
     /// Red de seguridad: si tras invitar no hay ni conexión ni callback de fallo,
     /// se reintenta pasado el timeout de la invitación más este margen.
     static let safetyMargin: TimeInterval = 1
@@ -36,6 +40,24 @@ enum MultipeerInvitePolicy {
         iInvite ? 0 : waiterBackupDelay
     }
 
+    /// Invitación entrante mientras hay una nuestra en curso hacia el mismo peer: gana
+    /// la del UID menor. El UID menor (el que invita) rechaza la entrante del mayor
+    /// solo si su invitación sigue en curso; el mayor acepta siempre. Sin UID del otro
+    /// (versión vieja) se acepta siempre, como antes.
+    static func shouldAcceptIncoming(myUID: String, otherUID: String?, myName: String,
+                                     otherName: String, haveOutboundInFlight: Bool) -> Bool {
+        guard haveOutboundInFlight else { return true }
+        guard let otherUID, !otherUID.isEmpty, myUID != otherUID else { return true }
+        return !(myUID < otherUID)
+    }
+    /// ¿Puede el que espera invitar de respaldo? Solo si no hay invitación entrante
+    /// reciente y pasó `invitationTimeout + safetyMargin + waiterBackupDelay` (24 s)
+    /// desde el último indicio de que el otro le invita. Sin indicio previo (nil) sí.
+    static func waiterMayBackupInvite(secondsSinceLastInbound: TimeInterval?, inboundRecent: Bool) -> Bool {
+        if inboundRecent { return false }
+        guard let s = secondsSinceLastInbound else { return true }
+        return s >= invitationTimeout + safetyMargin + waiterBackupDelay
+    }
     /// Pausa de un reintento: el que espera añade el respaldo para no cruzarse con
     /// el reintento del que invita.
     static func retryDelay(afterFailures failures: Int, iInvite: Bool) -> TimeInterval {
@@ -48,6 +70,8 @@ enum MultipeerInvitePolicy {
 /// una invitación fallida no bloquea la propia.
 final class InboundInviteBook<Key: Hashable> {
     private var at: [Key: Date] = [:]
+    /// Última vez que llegó una invitación (no se borra con `clear`, solo con `clearAll`).
+    private var seen: [Key: Date] = [:]
     private let lock = NSLock()
     private let window: TimeInterval
     private let now: () -> Date
@@ -55,9 +79,11 @@ final class InboundInviteBook<Key: Hashable> {
         self.window = window
         self.now = now
     }
-    func note(_ key: Key) { lock.lock(); at[key] = now(); lock.unlock() }
+    func note(_ key: Key) { lock.lock(); let t = now(); at[key] = t; seen[key] = t; lock.unlock() }
     func clear(_ key: Key) { lock.lock(); at[key] = nil; lock.unlock() }
-    func clearAll() { lock.lock(); at.removeAll(); lock.unlock() }
+    func clearAll() { lock.lock(); at.removeAll(); seen.removeAll(); lock.unlock() }
+    /// Cuándo llegó la última invitación de `key` (aunque ya se haya borrado con `clear`).
+    func lastSeen(_ key: Key) -> Date? { lock.lock(); defer { lock.unlock() }; return seen[key] }
     func isRecent(_ key: Key) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard let t = at[key] else { return false }

@@ -84,4 +84,88 @@ final class MultipeerLinkLogicTests: XCTestCase {
         let third = PeerIDStore.peerID(displayName: "Daniela", defaults: d)
         XCTAssertEqual(second, third)
     }
+
+    // MARK: Invitación cruzada (FEAT-002)
+    func testCrossedInvite_lowerUIDRejectsHigherWhileOwnInFlight() {
+        XCTAssertFalse(MultipeerInvitePolicy.shouldAcceptIncoming(myUID: "A", otherUID: "B", myName: "x", otherName: "y", haveOutboundInFlight: true))
+        XCTAssertTrue(MultipeerInvitePolicy.shouldAcceptIncoming(myUID: "B", otherUID: "A", myName: "y", otherName: "x", haveOutboundInFlight: true))
+    }
+    func testIncoming_withoutOwnInvite_bothAccept() {
+        XCTAssertTrue(MultipeerInvitePolicy.shouldAcceptIncoming(myUID: "A", otherUID: "B", myName: "x", otherName: "y", haveOutboundInFlight: false))
+        XCTAssertTrue(MultipeerInvitePolicy.shouldAcceptIncoming(myUID: "B", otherUID: "A", myName: "y", otherName: "x", haveOutboundInFlight: false))
+    }
+    func testIncoming_withoutUID_alwaysAccepts() {
+        XCTAssertTrue(MultipeerInvitePolicy.shouldAcceptIncoming(myUID: "A", otherUID: nil, myName: "x", otherName: "y", haveOutboundInFlight: true))
+        XCTAssertTrue(MultipeerInvitePolicy.shouldAcceptIncoming(myUID: "A", otherUID: "", myName: "x", otherName: "y", haveOutboundInFlight: true))
+    }
+    func testWaiterBackup_before24sNo_afterYes() {
+        XCTAssertFalse(MultipeerInvitePolicy.waiterMayBackupInvite(secondsSinceLastInbound: 5, inboundRecent: false))
+        XCTAssertFalse(MultipeerInvitePolicy.waiterMayBackupInvite(secondsSinceLastInbound: 23.9, inboundRecent: false))
+        XCTAssertTrue(MultipeerInvitePolicy.waiterMayBackupInvite(secondsSinceLastInbound: 24, inboundRecent: false))
+        XCTAssertFalse(MultipeerInvitePolicy.waiterMayBackupInvite(secondsSinceLastInbound: 100, inboundRecent: true))
+        XCTAssertTrue(MultipeerInvitePolicy.waiterMayBackupInvite(secondsSinceLastInbound: nil, inboundRecent: false))
+    }
+    func testInboundWindow_iOS21s_macStays12s() {
+        XCTAssertEqual(MultipeerInvitePolicy.inboundSuppressionIOS, 21)
+        XCTAssertEqual(MultipeerInvitePolicy.inboundSuppression, 12)
+        var t = Date(timeIntervalSince1970: 1000)
+        let ios = InboundInviteBook<String>(window: MultipeerInvitePolicy.inboundSuppressionIOS, now: { t })
+        let mac = InboundInviteBook<String>(now: { t })
+        ios.note("p"); mac.note("p")
+        t = t.addingTimeInterval(15)
+        XCTAssertTrue(ios.isRecent("p"))
+        XCTAssertFalse(mac.isRecent("p"))
+        t = t.addingTimeInterval(7)
+        XCTAssertFalse(ios.isRecent("p"))
+        // lastSeen sobrevive a clear.
+        ios.clear("p")
+        XCTAssertNotNil(ios.lastSeen("p"))
+        XCTAssertNil(ios.lastSeen("otro"))
+    }
+    /// Línea de tiempo del log: A (UID menor) invita a t=0 y expira a 21 s; B espera
+    /// con respaldo a t=3 y a cada reintento. B nunca invita mientras A tiene la suya viva.
+    func testTimeline_waiterNeverInvitesWhileInviterAliveAndCrossRejected() {
+        var t = Date(timeIntervalSince1970: 0)
+        let book = InboundInviteBook<String>(window: MultipeerInvitePolicy.inboundSuppressionIOS, now: { t })
+        book.note("A")   // llega la invitación de A a t=0
+        for sec in stride(from: 3.0, through: 20.0, by: 1.0) {
+            t = Date(timeIntervalSince1970: sec)
+            let since = book.lastSeen("A").map { t.timeIntervalSince($0) }
+            let may = MultipeerInvitePolicy.waiterMayBackupInvite(secondsSinceLastInbound: since, inboundRecent: book.isRecent("A"))
+            XCTAssertFalse(may, "B no debe invitar a t=\(sec)")
+        }
+        // La invitación de A falla a los 21 s (clear): B sigue sin invitar hasta 24 s.
+        t = Date(timeIntervalSince1970: 21); book.clear("A")
+        for sec in [21.0, 22.0, 23.9] {
+            t = Date(timeIntervalSince1970: sec)
+            XCTAssertFalse(MultipeerInvitePolicy.waiterMayBackupInvite(
+                secondsSinceLastInbound: book.lastSeen("A").map { t.timeIntervalSince($0) }, inboundRecent: book.isRecent("A")))
+        }
+        t = Date(timeIntervalSince1970: 24)
+        XCTAssertTrue(MultipeerInvitePolicy.waiterMayBackupInvite(
+            secondsSinceLastInbound: book.lastSeen("A").map { t.timeIntervalSince($0) }, inboundRecent: book.isRecent("A")))
+        // Si B invitara y A reintentara a la vez, solo A (UID menor) rechaza y B acepta.
+        XCTAssertFalse(MultipeerInvitePolicy.shouldAcceptIncoming(myUID: "A", otherUID: "B", myName: "A", otherName: "B", haveOutboundInFlight: true))
+        XCTAssertTrue(MultipeerInvitePolicy.shouldAcceptIncoming(myUID: "B", otherUID: "A", myName: "B", otherName: "A", haveOutboundInFlight: true))
+    }
+    // MARK: MainThreadWatchdog
+    func testMainThreadWatchdog_logsBlockedMain() {
+        let wd = MainThreadWatchdog(interval: 0.1, threshold: 0.3)
+        wd.start()
+        let blocked = expectation(description: "main bloqueado y liberado")
+        DispatchQueue.main.async {
+            Thread.sleep(forTimeInterval: 1.3)
+            blocked.fulfill()
+        }
+        wait(for: [blocked], timeout: 5)
+        // Dar tiempo al ping pendiente para recuperarse y al Logger para volcar.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        wd.stop()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        Logger.shared.flushPending()
+        let text = Logger.shared.exportText()
+        XCTAssertTrue(text.contains("Hilo principal bloqueado"), "falta el aviso de bloqueo")
+        XCTAssertTrue(text.contains("Hilo principal se recuperó"), "falta el aviso de recuperación")
+        XCTAssertGreaterThan(wd.blockedReports, 0)
+    }
 }
