@@ -242,13 +242,29 @@ final class LocalNetworkTransport: AudioTransport {
         notifyPeers()
     }
 
+    /// Describe el primer paquete saltando la cabecera de canal (0x56 'V' + tipo + targetId).
+    /// Con cabecera de malla delante (9 B) no empieza por 0x56 y se indica sin leer el códec.
+    static func describeFirstPacket(_ audio: Data) -> String {
+        guard let first = audio.first else { return "vacío" }
+        guard first == VoiceChannel.magic, let msg = VoiceChannel.unwrap(audio) else {
+            return audio.count > MeshRelay.headerSize ? "con malla, tipo de canal no leído" : "sin cabecera de canal"
+        }
+        switch msg.type {
+        case .group, .privateWhisper, .alarm:
+            return "canal \(msg.type), códec \(msg.audio.first.map { String($0) } ?? "?")"
+        case .subgroup:
+            return "canal subgrupo\(msg.isText ? " (texto)" : ""), códec \(msg.isText ? "-" : (msg.audio.first.map { String($0) } ?? "?"))"
+        default:
+            return "canal \(msg.type)"
+        }
+    }
     private func receive(on conn: NWConnection, name: String) {
         conn.receiveMessage { [weak self] data, _, _, error in
             guard let self else { return }
             if let data, let audio = MotoBridgePacket.decodeAudio(data) {
                 if !self.firstPacketSeen.contains(name) {
                     self.firstPacketSeen.insert(name)
-                    self.emitEvent("Primer paquete de \(name) (\(data.count) B, códec \(audio.first.map { String($0) } ?? "?"))")
+                    self.emitEvent("Primer paquete de \(name) (\(data.count) B, \(Self.describeFirstPacket(audio)))")
                 }
                 if let p = VoiceChannel.parsePickup(audio) { self.inboundPickups[p.sender] = Date() }
                 // El audio de todos los peers se entrega igual; el motor de

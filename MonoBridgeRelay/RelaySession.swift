@@ -1067,6 +1067,10 @@ extension RelaySession: MCSessionDelegate {
             if p.targetId == 0 || p.targetId == Self.idFor(name: localName) { handlePickup(from: p.sender) }
             return
         }
+        // Mi propia presencia que vuelve (eco de un iPhone que reenvía entre canales): no se repite ni se procesa.
+        if let m = VoiceChannel.unwrap(data), m.type == .presence,
+           case .ok(let info) = PresenceCodec.parse(m.audio),
+           info.originId == mesh.localOriginId || info.name == localName { return }
         // Universal v1 no trae audio en vivo: se descarta el audio y lo crudo.
         if universalKey != nil, !isControl(data) { return }
         // Audio en vivo de internet: solo si el audio de la Mac está encendido (experimental).

@@ -50,7 +50,10 @@ final class CallKitManager: NSObject {
         let transaction = CXTransaction(action: startAction)
         callController.request(transaction) { [weak self] error in
             if let error {
-                self?.log.error(.bridge, "CallKit start error: \(error.localizedDescription)")
+                // Sin llamada creada: no hay nada que terminar (evita un segundo error al parar).
+                if self?.currentCallID == id { self?.currentCallID = nil }
+                let code = (error as NSError).code
+                self?.log.error(.bridge, "CallKit start error (código \(code); 1 = la app no tiene permiso de CallKit en este dispositivo): \(error.localizedDescription)")
             } else {
                 self?.log.info(.bridge, "CallKit: llamada iniciada (\(peerName))")
                 // Reportar conectada de inmediato (el bridge no "suena").

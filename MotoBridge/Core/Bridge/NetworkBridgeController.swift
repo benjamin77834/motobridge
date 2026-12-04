@@ -31,6 +31,14 @@ final class NetworkBridgeController: ObservableObject {
     /// Segundo transporte, SOLO en modo gateway: el Universal (Android/WiFi).
     /// En gateway corren los dos a la vez y este objeto traduce entre ambos.
     private var gatewayTransport: AudioTransport?
+    /// Antibucle del puente Auto: descarta eco/duplicados/presencia propia y decide si reenviar.
+    private(set) lazy var bridgePolicy = BridgeRelayPolicy(localName: { [weak self] in self?.localName ?? "" },
+                                                           localOriginId: { [weak self] in self?.mesh.localOriginId ?? 0 })
+    private let heartbeatLog = HeartbeatLogAggregator()
+    /// Nombres de los vecinos conectados por cada transporte (id → nombre), bajo lock: se leen en hilos de red.
+    private let bridgeNamesLock = NSLock()
+    private var primaryNeighborNames: [String: String] = [:]
+    private var gatewayNeighborNames: [String: String] = [:]
     /// Transporte por internet (relay). Independiente del modo; corre en paralelo.
     private var internetTransport: InternetTransport?
 
@@ -91,9 +99,19 @@ final class NetworkBridgeController: ObservableObject {
 
     /// ¿Es un pickup sin envoltura de malla? Va dirigido a un solo dispositivo, así
     /// que no se reenvía entre transportes del puente.
-    private static func isPickup(_ data: Data) -> Bool {
-        data.count >= 2 && data[data.startIndex] == VoiceChannel.magic
-            && data[data.startIndex + 1] == VoiceChannelType.pickup.rawValue
+    private static func isPickup(_ data: Data) -> Bool { BridgeRelayPolicy.isPickup(data) }
+    /// Consulta la política del puente (solo en modo Auto). Registra la tormenta si se descarta.
+    private func bridgeVerdict(_ data: Data, neighborId: String, fromPrimary: Bool) -> BridgeRelayPolicy.Verdict {
+        guard gatewayTransport != nil else { return .deliverAndForward }
+        bridgeNamesLock.lock()
+        let mine = fromPrimary ? primaryNeighborNames : gatewayNeighborNames
+        let other = fromPrimary ? gatewayNeighborNames : primaryNeighborNames
+        bridgeNamesLock.unlock()
+        let v = bridgePolicy.inbound(data, senderName: mine[neighborId] ?? neighborId, otherSideNames: Set(other.values))
+        if v == .drop, let alert = heartbeatLog.noteDropped(at: ProcessInfo.processInfo.systemUptime) {
+            log.warning(.bridge, alert)
+        }
+        return v
     }
 
     /// Aviso visible "X quiere conectarse" (se borra solo a los pocos segundos).
@@ -961,6 +979,7 @@ final class NetworkBridgeController: ObservableObject {
             self.transport.sendAudio(toSend)
             // En modo puente, mi voz también sale por el otro transporte (Android).
             self.gatewayTransport?.sendAudio(toSend)
+            self.bridgePolicy.noteSent(toSend)
             self.sendInternet(toSend)
             self.hfLock.lock()
             self.hfPending.sent += 1
@@ -1261,7 +1280,10 @@ final class NetworkBridgeController: ObservableObject {
     /// altitudeMeters/batteryPercent llegan solo en latidos de Modo Rescate.
     private func noteRiderSeen(_ name: String, hops: Int,
                                altitudeMeters: Double? = nil, batteryPercent: Int? = nil) {
-        log.info(.bridge, "RADAR: latido de \"\(name)\" (yo soy \"\(localName)\"), hops=\(hops)")
+        for line in heartbeatLog.note(name: name, hops: hops, localName: localName,
+                                      at: ProcessInfo.processInfo.systemUptime) {
+            if line.hasPrefix("ALERTA") { log.warning(.bridge, line) } else { log.info(.bridge, line) }
+        }
         guard name != localName else { return }  // no me cuento a mí
         // Se acumula y se publica en lote (flushHighFrequencyUI): una sola asignación de riderSignals.
         hfLock.lock()
@@ -1376,6 +1398,7 @@ final class NetworkBridgeController: ObservableObject {
         let toSend = meshEnabled ? mesh.wrapOutgoing(channeled) : channeled
         transport.sendAudio(toSend)
         gatewayTransport?.sendAudio(toSend)   // modo puente: también al lado Android
+        bridgePolicy.noteSent(toSend)
         if toInternet { sendInternet(toSend, alwaysSend: true) }
     }
 
@@ -1555,6 +1578,7 @@ final class NetworkBridgeController: ObservableObject {
         let toSend = meshEnabled ? mesh.wrapOutgoing(channeled) : channeled
         transport.sendAudio(toSend)
         gatewayTransport?.sendAudio(toSend)
+        bridgePolicy.noteSent(toSend)
         sendInternet(toSend)
         // Reiniciar estado de entrega: esperamos los acuses de recibo.
         DispatchQueue.main.async {
@@ -1577,6 +1601,7 @@ final class NetworkBridgeController: ObservableObject {
         let toSend = meshEnabled ? mesh.wrapOutgoing(channeled) : channeled
         transport.sendAudio(toSend)
         gatewayTransport?.sendAudio(toSend)
+        bridgePolicy.noteSent(toSend)
         sendInternet(toSend)
     }
 
@@ -1631,8 +1656,12 @@ final class NetworkBridgeController: ObservableObject {
 
         t.onAudioData = { [weak self] data, neighborId in
             guard let self else { return }
+            let verdict = self.bridgeVerdict(data, neighborId: neighborId, fromPrimary: true)
+            if verdict == .drop { return }
+            var forwardToGateway = verdict == .deliverAndForward
             if self.meshEnabled {
                 guard let incoming = self.mesh.processIncoming(data) else { return }
+                if !incoming.isNew { forwardToGateway = false }
                 // El audio recibido por el camino local también refresca la cercanía de su origen.
                 if incoming.origin != self.mesh.localOriginId { self.pathSelector.noteLocal(origin: incoming.origin) }
                 self.noteLocalVoice(incoming.payload, meshOrigin: incoming.origin, neighborId: neighborId)
@@ -1647,7 +1676,7 @@ final class NetworkBridgeController: ObservableObject {
                 self.playChanneled(data, hops: 0, neighborId: neighborId)   // sin mesh = conexión directa
             }
             // En modo puente, reenviar al lado Android lo que llega de los iPhones.
-            if !Self.isPickup(data) { self.gatewayTransport?.sendAudio(data) }
+            if forwardToGateway, !Self.isPickup(data) { self.gatewayTransport?.sendAudio(data) }
         }
         t.onStateChange = { [weak self] s in
             DispatchQueue.main.async {
@@ -1666,6 +1695,9 @@ final class NetworkBridgeController: ObservableObject {
                 if self.autoIntercom, self.knownPeerNames.isEmpty, !newNames.isEmpty {
                     self.setTransmitting(true)
                 }
+                self.bridgeNamesLock.lock()
+                self.primaryNeighborNames = Dictionary(connected.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+                self.bridgeNamesLock.unlock()
                 self.localPeerNames = newNames
                 self.primaryNeighborIds = Set(connected.map { $0.id })
                 self.syncNeighbors()
@@ -1703,9 +1735,14 @@ final class NetworkBridgeController: ObservableObject {
         t.onAudioData = { [weak self] data, rawNeighborId in
             guard let self else { return }
             let neighborId = "g:" + rawNeighborId
+            let verdict = self.bridgeVerdict(data, neighborId: rawNeighborId, fromPrimary: false)
+            if verdict == .drop { return }
+            var forwardToPrimary = verdict == .deliverAndForward
             // Reproducir localmente lo que viene del Android.
             if self.meshEnabled {
-                if let incoming = self.mesh.processIncoming(data) {
+                let incoming = self.mesh.processIncoming(data)
+                if incoming?.isNew != true { forwardToPrimary = false }
+                if let incoming {
                     if incoming.origin != self.mesh.localOriginId { self.pathSelector.noteLocal(origin: incoming.origin) }
                     self.noteLocalVoice(incoming.payload, meshOrigin: incoming.origin, neighborId: neighborId)
                     if incoming.isNew { self.playChanneled(incoming.payload, hops: incoming.hops, neighborId: neighborId) }
@@ -1715,7 +1752,7 @@ final class NetworkBridgeController: ObservableObject {
                 self.playChanneled(data, hops: 0, neighborId: neighborId)
             }
             // Reenviar al lado Apple (Multipeer) para que los iPhones lo oigan.
-            if !Self.isPickup(data) { self.transport.sendAudio(data) }
+            if forwardToPrimary, !Self.isPickup(data) { self.transport.sendAudio(data) }
         }
         // El estado/eventos del lado Android se registran como eventos de puente.
         t.onEvent = { [weak self] line in
@@ -1729,6 +1766,9 @@ final class NetworkBridgeController: ObservableObject {
                 guard let self else { return }
                 // Conteo del canal Universal (WiFi) en modo Auto, para resaltarlo.
                 self.universalPeerCount = connected.count
+                self.bridgeNamesLock.lock()
+                self.gatewayNeighborNames = Dictionary(connected.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+                self.bridgeNamesLock.unlock()
                 self.gatewayNeighborIds = Set(connected.map { "g:" + $0.id })
                 self.syncNeighbors()
                 // Sembrar el radar con los riders conectados por el canal WiFi.
