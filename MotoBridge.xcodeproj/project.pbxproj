@@ -69,7 +69,6 @@
 		71911501978C45BA673FEEED /* CodecTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E65A980A4F71BEDAC1CE3968 /* CodecTests.swift */; };
 		719FF6B62F4E3ED332EEE5B9 /* MotoBridgeWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0573804E6479F6032888F15C /* MotoBridgeWatchApp.swift */; };
 		72F5D40344BE88A28FBC6356 /* MotoBridgeIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF01898A30F24B8F72F05CF7 /* MotoBridgeIntents.swift */; };
-		737157532DF52FC40CEE365B /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 15E62E75A95A70356DA93CD5 /* InfoPlist.strings */; };
 		7A2337F6902A973C7659606D /* RemoteControlManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59ADA87FF916BF8D514DE639 /* RemoteControlManager.swift */; };
 		7D24130E22540C70E52D7195 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5C5059A7A9A5DD05947BACC5 /* Assets.xcassets */; };
 		7E15B2A69FF6D6BEE3C809B7 /* SafetyNoticeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF566526CF5CACAE854715D3 /* SafetyNoticeTests.swift */; };
@@ -182,7 +181,6 @@
 		3D87CB699F2B1EF3A72E7B0C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		3DFB6FCF0D1AE67FB56C4653 /* IntercomDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntercomDevice.swift; sourceTree = "<group>"; };
 		3F6971EDFC79885C8C655679 /* RiderIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RiderIdentity.swift; sourceTree = "<group>"; };
-		401302AA58F0F172E715D7F8 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		450AD0A1047535489067AE01 /* InternetPathSelector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InternetPathSelector.swift; sourceTree = "<group>"; };
 		4706264C1BB784E444C9346D /* ReceiveDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiveDecoder.swift; sourceTree = "<group>"; };
 		47FAFD435FA35518B85EB99B /* AudioTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioTransport.swift; sourceTree = "<group>"; };
@@ -194,7 +192,6 @@
 		59ADA87FF916BF8D514DE639 /* RemoteControlManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteControlManager.swift; sourceTree = "<group>"; };
 		5BC43AA54AA55D98781E3B52 /* HeadsetProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeadsetProfile.swift; sourceTree = "<group>"; };
 		5C5059A7A9A5DD05947BACC5 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		6547AA51B38D67074EB6D2AC /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = es.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		6902FEEC7673C8AFCEF20CBC /* MonoBridgeRelay.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MonoBridgeRelay.entitlements; sourceTree = "<group>"; };
 		6C359167A3F55301A01A436B /* IntercomDevices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntercomDevices.swift; sourceTree = "<group>"; };
 		6C3726FFE5A6F2DDD1CA3F1F /* VoiceChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceChannel.swift; sourceTree = "<group>"; };
@@ -380,7 +377,6 @@
 				5C5059A7A9A5DD05947BACC5 /* Assets.xcassets */,
 				80CF211F3BDA6713A45C7216 /* Info.plist */,
 				F4D1FCAD047B0ACB1C22958C /* PrivacyInfo.xcprivacy */,
-				15E62E75A95A70356DA93CD5 /* InfoPlist.strings */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -711,7 +707,6 @@
 			knownRegions = (
 				Base,
 				en,
-				es,
 			);
 			mainGroup = 334E8D9FFB00B551709B5C01;
 			minimizedProjectReferenceProxies = 1;
@@ -755,7 +750,6 @@
 			files = (
 				28903BF099EABBC9505D341E /* AppIcon.svg in Resources */,
 				7D24130E22540C70E52D7195 /* Assets.xcassets in Resources */,
-				737157532DF52FC40CEE365B /* InfoPlist.strings in Resources */,
 				18C51DC1FFE6E9630A9ABB7A /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -931,18 +925,6 @@
 			targetProxy = 0F99B44A9277A085EBDBA8FD /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
-
-/* Begin PBXVariantGroup section */
-		15E62E75A95A70356DA93CD5 /* InfoPlist.strings */ = {
-			isa = PBXVariantGroup;
-			children = (
-				401302AA58F0F172E715D7F8 /* en */,
-				6547AA51B38D67074EB6D2AC /* es */,
-			);
-			name = InfoPlist.strings;
-			sourceTree = "<group>";
-		};
-/* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
 		0549B59C30B211CE77F64FAB /* Debug */ = {

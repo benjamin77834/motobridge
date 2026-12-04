@@ -1,6 +1,0 @@
-"NSBluetoothAlwaysUsageDescription" = "Mono Bridge uses Bluetooth and Wi-Fi to find and connect to other nearby riders.";
-"NSLocalNetworkUsageDescription" = "Mono Bridge uses the local network to connect to other nearby devices and stream live audio.";
-"NSMicrophoneUsageDescription" = "Mono Bridge uses the microphone to send your voice to the other riders in your group, over the local network or, if you turn on the relay, over the internet.";
-"NSAppleMusicUsageDescription" = "Mono Bridge controls music playback (play/pause) so you don't have to leave the app while riding.";
-"NSMotionUsageDescription" = "Mono Bridge uses the barometric altimeter to estimate the floor difference between you and another person in Rescue Mode when GPS is not available.";
-"NSLocationWhenInUseUsageDescription" = "Mono Bridge uses the compass to show the heading in which the signal of the person you are looking for gets stronger in Rescue Mode.";

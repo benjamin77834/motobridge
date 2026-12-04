@@ -84,11 +84,11 @@ https://motobridge.monkeyfon.com
 
 ## Datos de contacto para revisión (App Review)
 - Nombre: Benjamin Garcia
-- Teléfono: +52 563 501 3278
+- Teléfono: <PHONE>
 - Email: benjamin@monkeyphone.net
 
 ## Notas para el revisor de Apple (Review Notes) — IMPORTANTE
-Rellenar antes de enviar: `<DEMO_CODE>` (código de grupo de demo), `<DATE>` (fecha hasta la que es válido) (el teléfono ya está incluido). La nota supone un segundo participante de prueba ("Reviewer Echo") siempre conectado al grupo de demo y un vídeo adjunto; si no existen, quita esas frases o prepáralos antes de enviar.
+Rellenar antes de enviar: `<DEMO_CODE>` (código de grupo de demo), `<DATE>` (fecha hasta la que es válido) y `<PHONE>` (teléfono de contacto). Las notas NO prometen un bot de eco: el revisor necesita dos dispositivos o un segundo participante que usted ponga en el grupo de demo.
 ```
 Mono Bridge is a real-time voice intercom for motorcycle riders. Riders in the same group talk to each other hands-free with a push-to-talk or voice-activated mode. No account or login is required.
 
@@ -96,11 +96,10 @@ HOW IT CONNECTS
 1) Nearby: devices on the same Wi-Fi/hotspot or within Bluetooth/Wi-Fi range connect through Multipeer Connectivity and local UDP (Bonjour). This needs the Local Network and Bluetooth permissions.
 2) Internet (optional): Settings → Internet. The app connects over UDP to monogateway.monkeyfon.com:47800 using a group code. The relay forwards live audio between members of a group. Audio is not recorded or stored.
 
-HOW TO TEST WITHOUT A SECOND PHONE
+HOW TO TEST
 - Open the app, accept the safety notice, allow Microphone and Local Network, tap start.
 - Go to the Internet section, turn it on, and enter this group code: <DEMO_CODE> (valid until <DATE>, server is already default).
-- A test participant ("Reviewer Echo") is permanently connected to that group. When you speak, it replies, so you can hear the audio path. A demo video is attached.
-- If you have two devices, enter the same code on both.
+- With one device you can verify the UI, permissions and that the relay connection is established. To hear audio, enter the same code on a second device; the developer can also join the group on request (contact below).
 
 NOTES
 - Background mode "audio": the intercom must keep sending and receiving voice with the screen locked or while another app (maps, music) is in the foreground.
@@ -110,7 +109,7 @@ NOTES
 - Safety: the app shows a notice on first launch to configure it before riding and not to handle the phone while driving. The Emergency button only alerts group members; it does not contact emergency services.
 - Privacy: audio is relayed in real time and not stored. The server receives a random device ID, the rider's display name and the group code (hashed on the server). Privacy policy: https://motobridge.monkeyfon.com/privacy.html
 
-Contact: Benjamin Garcia, +52 563 501 3278, benjamin@monkeyphone.net
+Contact: Benjamin Garcia, <PHONE>, benjamin@monkeyphone.net
 ```
 ---
 

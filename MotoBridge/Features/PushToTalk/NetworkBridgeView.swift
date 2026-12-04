@@ -10,7 +10,6 @@ struct NetworkBridgeView: View {
 
     @State private var promptNameField = ""
     @State private var showSettings = false
-    @AppStorage(DiagnosticsSetting.key) private var diagnosticsEnabled = false
     @State private var logShare: ShareItem?
     @State private var messageField = ""
     @State private var showSubgroups = false
@@ -115,24 +114,22 @@ struct NetworkBridgeView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if diagnosticsEnabled {
-                        NavigationLink {
-                            DashboardView()
-                        } label: {
-                            Label("Estado de dispositivos", systemImage: "dot.radiowaves.left.and.right")
+                    NavigationLink {
+                        DashboardView()
+                    } label: {
+                        Label("Estado de dispositivos", systemImage: "dot.radiowaves.left.and.right")
+                    }
+                    NavigationLink {
+                        AudioDiagnosticsView()
+                    } label: {
+                        Label("Audio Diagnostics", systemImage: "waveform")
+                    }
+                    Button {
+                        if let url = Logger.shared.exportToFile() {
+                            logShare = ShareItem(url: url)
                         }
-                        NavigationLink {
-                            AudioDiagnosticsView()
-                        } label: {
-                            Label("Audio Diagnostics", systemImage: "waveform")
-                        }
-                        Button {
-                            if let url = Logger.shared.exportToFile() {
-                                logShare = ShareItem(url: url)
-                            }
-                        } label: {
-                            Label("Compartir log", systemImage: "square.and.arrow.up")
-                        }
+                    } label: {
+                        Label("Compartir log", systemImage: "square.and.arrow.up")
                     }
                     NavigationLink {
                         HotspotGuideView()
