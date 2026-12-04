@@ -14,37 +14,46 @@
 </head>
 <body>
   <h1>Política de Privacidad — Mono Bridge</h1>
-  <p class="updated">Última actualización: 25 de septiembre de 2026</p>
-
+  <p class="updated">Última actualización: 4 de diciembre de 2026</p>
   <p>Mono Bridge ("la app"), desarrollada por MonkeyPhone ("nosotros"), respeta tu privacidad. Esta política explica qué datos se usan y cómo.</p>
-
   <h2>Resumen</h2>
-  <p>Mono Bridge es una app de intercomunicador que transmite audio de voz en tiempo real entre dispositivos en la misma red local. <strong>No recopilamos, almacenamos ni vendemos tus datos personales.</strong> El audio no se graba ni se guarda: se transmite en vivo y se descarta.</p>
-
-  <h2>Permisos que usamos y por qué</h2>
+  <p>Mono Bridge es un intercomunicador de voz para motociclistas. El audio viaja en tiempo real entre los teléfonos de tu grupo, por la red local o, si activas el relay, por internet a través de un servidor. <strong>No grabamos ni guardamos el audio.</strong> No hay cuentas, publicidad ni rastreadores, y no vendemos datos.</p>
+  <h2>Qué datos se usan</h2>
+  <p><strong>Modo cercano (red local, Wi-Fi, Bluetooth):</strong> el audio y tu nombre de rider viajan directamente entre los dispositivos del grupo. No pasan por nuestros servidores.</p>
+  <p><strong>Modo internet (relay, opcional):</strong> al activarlo, la app envía por UDP a nuestro servidor (monogateway.monkeyfon.com, puerto 47800):</p>
   <ul>
-    <li><strong>Micrófono:</strong> para capturar tu voz y transmitirla en vivo a los demás participantes del intercom. El audio no se graba ni se almacena.</li>
-    <li><strong>Red local / WiFi:</strong> para descubrir a otros dispositivos cercanos y transmitir el audio entre ellos por la red local.</li>
+    <li>El código de grupo que introduces (el servidor lo compara contra una lista de códigos válidos guardados solo como hash).</li>
+    <li>Un identificador aleatorio del dispositivo, generado por la app, que no está ligado a tu identidad ni a tu cuenta de Apple.</li>
+    <li>Tu nombre de rider (el que eliges en la app).</li>
+    <li>El audio de voz en tiempo real, que el servidor reenvía a los demás miembros del grupo.</li>
   </ul>
-
-  <h2>Datos que NO recopilamos</h2>
+  <p>El servidor recibe tu dirección IP al recibir los paquetes. Los registros del servidor guardan solo los 4 primeros caracteres del hash del código de grupo, y pueden incluir direcciones IP y eventos de conexión con fines de operación y seguridad (por ejemplo, limitar abusos).</p>
+  <h2>Lo que no hacemos</h2>
   <ul>
-    <li>No recopilamos nombre, correo, ubicación, contactos ni identificadores personales.</li>
     <li>No grabamos ni almacenamos el audio de las conversaciones.</li>
-    <li>No usamos rastreadores ni publicidad de terceros.</li>
-    <li>No compartimos datos con terceros.</li>
+    <li>No te rastreamos ni usamos publicidad o analítica de terceros.</li>
+    <li>No vendemos ni compartimos tus datos con terceros con fines comerciales.</li>
+    <li>No pedimos correo, teléfono ni crear una cuenta.</li>
   </ul>
-
-  <h2>Transmisión de audio</h2>
-  <p>El audio viaja directamente entre los dispositivos participantes por la red local. En modos que usen Internet (si aplica en versiones futuras), el audio puede pasar por servidores de retransmisión únicamente para establecer la conexión, sin ser almacenado.</p>
-
+  <h2>Permisos del dispositivo</h2>
+  <ul>
+    <li><strong>Micrófono:</strong> para capturar tu voz y transmitirla al grupo.</li>
+    <li><strong>Red local y Bluetooth:</strong> para encontrar y conectar con otros riders cercanos.</li>
+    <li><strong>Ubicación (solo al usar la app):</strong> solo para la brújula (rumbo) del Modo Rescate. La ubicación no sale del dispositivo.</li>
+    <li><strong>Movimiento y barómetro:</strong> para estimar la diferencia de altura en el Modo Rescate. Los datos no salen del dispositivo.</li>
+    <li><strong>Apple Music:</strong> solo para pausar o reanudar tu música.</li>
+  </ul>
+  <h2>Proveedor de servicios</h2>
+  <p>El servidor del relay se aloja en Amazon Web Services (AWS), que actúa como procesador de infraestructura por cuenta nuestra. Los códigos de grupo válidos se administran en AWS.</p>
+  <h2>Seguridad</h2>
+  <p>El audio y los paquetes del relay por internet no están cifrados de extremo a extremo en esta versión. No compartas tu código de grupo con quien no deba escuchar la conversación.</p>
+  <h2>Conservación y eliminación de datos</h2>
+  <p>La app guarda en tu dispositivo ajustes, tu nombre de rider, el código de grupo y el identificador aleatorio. Para borrarlos, desinstala la app. El servidor no guarda audio. Solo mantiene en memoria los miembros conectados y los elimina tras 30 segundos sin actividad. Si quieres que borremos cualquier registro del servidor asociado a ti, escríbenos al correo de contacto.</p>
   <h2>Menores de edad</h2>
-  <p>La app no está dirigida a menores de 13 años y no recopila datos de ellos.</p>
-
+  <p>La app no está dirigida a menores de 13 años y no recopilamos datos de menores de forma consciente. Si crees que un menor usó la app, escríbenos y lo atenderemos.</p>
   <h2>Cambios a esta política</h2>
-  <p>Podemos actualizar esta política. La versión vigente estará siempre disponible en esta URL.</p>
-
+  <p>Podemos actualizar esta política. La versión vigente estará siempre en esta URL, con su fecha de actualización.</p>
   <h2>Contacto</h2>
-  <p>Para dudas sobre esta política, escríbenos a: <strong>benjamin@monkeyphone.net</strong></p>
+  <p>Para dudas, solicitudes de acceso o eliminación de datos: <strong>benjamin@monkeyphone.net</strong> (MonkeyPhone).</p>
 </body>
 </html>

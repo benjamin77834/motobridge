@@ -25,7 +25,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>MotoBridge usa Bluetooth para detectar y mostrar el estado de los intercomunicadores de moto cercanos.</string>
+	<string>Mono Bridge usa Bluetooth y Wi-Fi para encontrar y conectar con otros riders cercanos.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_mbapple._tcp</string>
@@ -34,9 +34,9 @@
 		<string>_motobridge._udp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>MotoBridge usa la red local para conectar con otro dispositivo cercano y transmitir audio en vivo.</string>
+	<string>Mono Bridge usa la red local para conectar con otros dispositivos cercanos y transmitir audio en vivo.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>MotoBridge usa el micrófono para transmitir tu voz al otro dispositivo.</string>
+	<string>Mono Bridge usa el micrófono para transmitir tu voz a los demás riders de tu grupo, por la red local o, si activas el relay, por internet.</string>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Mono Bridge controla la reproducción de música (play/pausa) para que no tengas que salir de la app mientras conduces.</string>
 	<key>NSMotionUsageDescription</key>

@@ -11,7 +11,7 @@ Mono Bridge
 
 ## Subtítulo (máx 30 caracteres)
 ```
-Intercom de moto por WiFi
+Intercom de moto, local o internet
 ```
 
 ## URL de política de privacidad (obligatoria)
@@ -27,19 +27,20 @@ https://motobridge.monkeyfon.com/privacy.html
 
 ## Texto promocional (máx 170 caracteres · se puede cambiar sin re-enviar)
 ```
-Habla con tu grupo de moto sin manos y sin hardware extra. Conecta varios teléfonos por WiFi local y rueda en contacto con tu manada.
+Habla con tu grupo de moto sin manos y sin hardware extra. Conecta tu grupo por WiFi local o por internet con un código de grupo.
 ```
 
 ## Descripción (máx 4000 caracteres)
 ```
-Mono Bridge convierte tu iPhone en un intercomunicador de motocicleta. Conecta a varios motociclistas por red local (WiFi o hotspot) y habla con tu grupo mientras ruedan, sin importar la marca de casco.
+Mono Bridge convierte tu iPhone en un intercomunicador de motocicleta. Conecta a varios motociclistas por red local (WiFi o hotspot) o por internet con un código de grupo, y habla con tu grupo mientras ruedan, sin importar la marca de casco.
 
 CARACTERÍSTICAS
 • Voz en vivo entre teléfonos por red local, sin internet.
+• Relay por internet opcional: tu grupo se conecta con un código de grupo (hasta 6 riders), aunque no estén en la misma red.
 • Grupo de varios riders a la vez.
 • Push-to-talk (mantén para hablar) o manos libres.
 • Canal privado 1 a 1 y grupos privados.
-• Botón de emergencia que avisa a todo el grupo.
+• Botón de emergencia que avisa a todo el grupo (no llama a servicios de emergencia).
 • Mensajes escritos que el casco lee por voz.
 • Comandos de voz con Siri para no tocar el teléfono.
 • Red malla entre iPhones para extender el alcance.
@@ -49,7 +50,7 @@ CARACTERÍSTICAS
 • Diseño simple y de alto contraste, pensado para la moto.
 
 CÓMO FUNCIONA
-Cada rider instala Mono Bridge y usa su casco o audífono habitual. Con todos en la misma red WiFi o en el hotspot de uno, la app los conecta y pueden hablar entre ellos. Entre iPhones se conectan solos; para incluir un Android se usa el modo Puente.
+Cada rider instala Mono Bridge y usa su casco o audífono habitual. Con todos en la misma red WiFi o en el hotspot de uno, la app los conecta y pueden hablar entre ellos. Si están lejos, activan el relay por internet e introducen el mismo código de grupo. El audio se transmite en vivo y no se graba. Entre iPhones se conectan solos; para incluir un Android se usa el modo Puente.
 
 IMPORTANTE
 • Necesitas un audífono o intercomunicador con micrófono para hablar y escuchar.
@@ -83,18 +84,34 @@ https://motobridge.monkeyfon.com
 
 ## Datos de contacto para revisión (App Review)
 - Nombre: Benjamin Garcia
-- Teléfono: (tu teléfono)
+- Teléfono: +52 563 501 3278
 - Email: benjamin@monkeyphone.net
 
 ## Notas para el revisor de Apple (Review Notes) — IMPORTANTE
+Rellenar antes de enviar: `<DEMO_CODE>` (código de grupo de demo), `<DATE>` (fecha hasta la que es válido) (el teléfono ya está incluido). La nota supone un segundo participante de prueba ("Reviewer Echo") siempre conectado al grupo de demo y un vídeo adjunto; si no existen, quita esas frases o prepáralos antes de enviar.
 ```
-Esta app es un intercomunicador de voz entre teléfonos en la MISMA red local (WiFi/hotspot), sin servidores ni cuentas.
+Mono Bridge is a real-time voice intercom for motorcycle riders. Riders in the same group talk to each other hands-free with a push-to-talk or voice-activated mode. No account or login is required.
 
-Para probar la comunicación se necesitan DOS dispositivos en la misma red WiFi, ya que el audio viaja de teléfono a teléfono por la red local. Con un solo dispositivo se puede ver la interfaz, pedir permiso de micrófono e iniciar el bridge, pero no habrá audio porque no hay un segundo peer.
+HOW IT CONNECTS
+1) Nearby: devices on the same Wi-Fi/hotspot or within Bluetooth/Wi-Fi range connect through Multipeer Connectivity and local UDP (Bonjour). This needs the Local Network and Bluetooth permissions.
+2) Internet (optional): Settings → Internet. The app connects over UDP to monogateway.monkeyfon.com:47800 using a group code. The relay forwards live audio between members of a group. Audio is not recorded or stored.
 
-La app no recopila datos personales ni graba audio: la voz se transmite en vivo y se descarta.
+HOW TO TEST WITHOUT A SECOND PHONE
+- Open the app, accept the safety notice, allow Microphone and Local Network, tap start.
+- Go to the Internet section, turn it on, and enter this group code: <DEMO_CODE> (valid until <DATE>, server is already default).
+- A test participant ("Reviewer Echo") is permanently connected to that group. When you speak, it replies, so you can hear the audio path. A demo video is attached.
+- If you have two devices, enter the same code on both.
+
+NOTES
+- Background mode "audio": the intercom must keep sending and receiving voice with the screen locked or while another app (maps, music) is in the foreground.
+- CallKit is used only to route Bluetooth headset audio during an active intercom session. It is optional. If iOS refuses it, the app shows an informational notice and keeps working without it. There is no incoming-call/VoIP push.
+- Location is used only for the compass heading in "Rescue Mode"; motion/barometer only for relative altitude; Apple Music permission only to pause/play music.
+- Group codes are issued by the developer (free during this version). No purchases, subscriptions or external payment links in the app.
+- Safety: the app shows a notice on first launch to configure it before riding and not to handle the phone while driving. The Emergency button only alerts group members; it does not contact emergency services.
+- Privacy: audio is relayed in real time and not stored. The server receives a random device ID, the rider's display name and the group code (hashed on the server). Privacy policy: https://motobridge.monkeyfon.com/privacy.html
+
+Contact: Benjamin Garcia, +52 563 501 3278, benjamin@monkeyphone.net
 ```
-
 ---
 
 ## Cumplimiento de encriptación
