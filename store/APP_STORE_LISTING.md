@@ -88,7 +88,7 @@ https://motobridge.monkeyfon.com
 - Email: benjamin@monkeyphone.net
 
 ## Notas para el revisor de Apple (Review Notes) — IMPORTANTE
-Rellenar antes de enviar: `<DEMO_CODE>` (código de grupo de demo), `<DATE>` (fecha hasta la que es válido) (el teléfono ya está incluido). La nota supone un segundo participante de prueba ("Reviewer Echo") siempre conectado al grupo de demo y un vídeo adjunto; si no existen, quita esas frases o prepáralos antes de enviar.
+Código de demo `AZ8B6KVSBWYJT92R` (vence 2027-06-02, grupo con "Reviewer Echo" siempre conectado en el servidor). Teléfono incluido. Si no adjuntas un vídeo de demo en App Store Connect, quita la frase "A demo video is attached."
 ```
 Mono Bridge is a real-time voice intercom for motorcycle riders. Riders in the same group talk to each other hands-free with a push-to-talk or voice-activated mode. No account or login is required.
 
@@ -98,7 +98,7 @@ HOW IT CONNECTS
 
 HOW TO TEST WITHOUT A SECOND PHONE
 - Open the app, accept the safety notice, allow Microphone and Local Network, tap start.
-- Go to the Internet section, turn it on, and enter this group code: <DEMO_CODE> (valid until <DATE>, server is already default).
+- Go to the Internet section, turn it on, and enter this group code: AZ8B6KVSBWYJT92R (valid until June 2, 2027, server is already default).
 - A test participant ("Reviewer Echo") is permanently connected to that group. When you speak, it replies, so you can hear the audio path. A demo video is attached.
 - If you have two devices, enter the same code on both.
 
