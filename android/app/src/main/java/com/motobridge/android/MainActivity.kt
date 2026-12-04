@@ -636,6 +636,12 @@ private fun SettingsControls(controller: BridgeController) {
                     )
                 }
             }
+            Text(controller.sentCodecText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            controller.riderCodecStats.forEach { (who, st) ->
+                Text("Codec de $who: ${st.codecName} · ${st.decoded} ok · ${st.failed} fallos", fontSize = 11.sp,
+                     color = if (st.failed > 0) Color(0xFFFF7A1A) else Color.Gray)
+            }
+            controller.codecWarnings.forEach { Text("⚠ $it", fontSize = 11.sp, color = Color(0xFFFF7A1A)) }
             Text("Cada paquete lleva su codec y recibes los tres. PCM: maxima compatibilidad. Opus: ~10x menos datos. " +
                  "ADPCM: 4x menos datos; las apps anteriores a esta version no lo entienden.",
                  fontSize = 11.sp, color = Color.Gray)

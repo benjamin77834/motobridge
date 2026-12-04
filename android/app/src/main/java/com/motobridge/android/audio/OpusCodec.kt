@@ -40,6 +40,9 @@ class OpusCodec : AudioCodec {
     private val encoder: MediaCodec
     private val decoder: MediaCodec
     private var ptsUs = 0L
+    /** Tasa real de la salida de cada MediaCodec (el decodificador Opus de Android suele entregar 48 kHz aunque
+     *  el stream sea de 16 kHz; sin convertir, la voz saldria 3 veces mas lenta y grave). */
+    private var decoderRate = 0
     init {
         val encFormat = MediaFormat.createAudioFormat(MIME, SAMPLE_RATE, 1).apply {
             setInteger(MediaFormat.KEY_BIT_RATE, 24000)
@@ -74,11 +77,18 @@ class OpusCodec : AudioCodec {
     override fun decode(bytes: ByteArray): ByteArray? {
         if (bytes.isEmpty() || bytes.size > 4000) return null
         return try {
-            process(decoder, bytes)
+            process(decoder, bytes)?.let { toWireRate(it) }
         } catch (e: Exception) {
             Log.w(TAG, "decode falló: ${e.message}")
             null
         }
+    }
+
+    /** Lleva la salida del decodificador a 16 kHz: por la tasa informada o, si no la informo, por el tamano
+     *  (una trama de 20 ms a 48 kHz son 1920 bytes). */
+    private fun toWireRate(pcm: ByteArray): ByteArray {
+        val rate = if (decoderRate > 0) decoderRate else if (pcm.size == 1920) 48000 else SAMPLE_RATE
+        return PcmRate.to16k(pcm, rate)
     }
 
     @Synchronized
@@ -101,7 +111,14 @@ class OpusCodec : AudioCodec {
         var timeout = OUTPUT_TIMEOUT_US
         while (true) {
             val outIndex = codec.dequeueOutputBuffer(info, timeout)
-            if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED || outIndex == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) continue
+            if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                if (codec === decoder) {
+                    val f = codec.outputFormat
+                    if (f.containsKey(MediaFormat.KEY_SAMPLE_RATE)) decoderRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                }
+                continue
+            }
+            if (outIndex == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) continue
             if (outIndex < 0) break   // sin más salida: lo que ya haya se devuelve
             val outBuf = codec.getOutputBuffer(outIndex)
             if (outBuf != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {

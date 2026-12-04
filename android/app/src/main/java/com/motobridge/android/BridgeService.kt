@@ -58,6 +58,8 @@ class BridgeService : Service() {
         if (intent?.action == ACTION_STOP) {
             // El usuario pulsó "Detener" en la notificación.
             BridgeController.shared?.stop()
+            releaseLocks()
+            stopForeground(true)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -77,6 +79,8 @@ class BridgeService : Service() {
     }
 
     override fun onDestroy() {
+        // Quita la notificacion en primer plano y libera WakeLock/WifiLock; START_NOT_STICKY: no se reinicia solo.
+        try { stopForeground(true) } catch (_: Exception) {}
         releaseLocks()
         super.onDestroy()
     }

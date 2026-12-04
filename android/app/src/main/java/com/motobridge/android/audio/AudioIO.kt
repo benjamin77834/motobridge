@@ -64,19 +64,13 @@ class AudioIO {
         (old as? OpusCodec)?.release()
         return ok
     }
-    /** Un decodificador Opus por emisor (el estado del decodificador no se comparte entre emisores). */
-    private val opusDecoders = java.util.concurrent.ConcurrentHashMap<String, OpusCodec>()
-    private val opusUnavailable = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val adpcmDecoder = AdpcmCodec()
-    private fun opusDecoderFor(peerId: String): OpusCodec? {
-        opusDecoders[peerId]?.let { return it }
-        if (opusUnavailable.get()) return null
-        if (opusDecoders.size >= 8) opusDecoders.keys.firstOrNull()?.let { opusDecoders.remove(it)?.release() }
-        val c = runCatching { OpusCodec() }.getOrElse {
-            Log.w(TAG, "decodificador Opus no disponible: ${it.message}"); opusUnavailable.set(true); return null
-        }
-        return opusDecoders.putIfAbsent(peerId, c) ?: c
-    }
+    /** Decodificacion por byte de codec de cada paquete + contadores por emisor (diagnostico). */
+    val receiver = ReceiveDecoder { OpusCodec() }
+    /** Ultimo byte de codec y bytes por trama (con el byte de codec) que ENVIE; -1 = nada enviado aun. */
+    @Volatile var lastSentCodecId = -1
+        private set
+    @Volatile var lastSentFrameBytes = 0
+        private set
 
     private var record: AudioRecord? = null
     private var track: AudioTrack? = null
@@ -212,24 +206,23 @@ class AudioIO {
         // Ahorro de datos: sin voz (ni pre-roll/hangover) no sale nada. Desactivado = como antes.
         val toSend = if (dataSaverEnabled) voiceGate.process(pcm) else listOf(pcm)
         if (dataSaverEnabled) publishVoiceState(voiceGate.isActive)
-        val c = codec
+        val c = codec   // una sola lectura: el byte de codec y el payload salen del mismo codec
         for (f in toSend) {
-            val payload = c.encode(f) ?: continue   // fallo: se descarta (nunca PCM marcado con otro codec)
-            val packet = ByteArray(payload.size + 1)
-            packet[0] = c.codecId
-            System.arraycopy(payload, 0, packet, 1, payload.size)
+            val packet = CodecFramer.frame(c, f) ?: continue   // fallo: se descarta (nunca PCM marcado con otro codec)
+            lastSentCodecId = c.codecId.toInt() and 0xFF
+            lastSentFrameBytes = packet.size
             onCaptured?.invoke(packet, packet.size)
         }
     }
     fun stop() {
-        if (!running) return
+        if (!running && record == null && track == null) return   // idempotente; libera aunque start() fallara a medias
         running = false
         captureThread?.join(500)
         captureThread = null
         mixThread?.join(300)
         mixThread = null
         peerQueues.clear()
-        opusDecoders.values.forEach { it.release() }; opusDecoders.clear()
+        receiver.release()
         voiceGate.reset(); publishVoiceState(false)
         try { record?.stop() } catch (_: Exception) {}
         record?.release(); record = null
@@ -251,16 +244,7 @@ class AudioIO {
     /** Recibe un paquete (1 byte de códec + payload) de un peer, para mezclar. */
     fun playFrom(peerId: String, packet: ByteArray) {
         if (packet.size <= 1) return
-        val codecByte = packet[0]
-        val payload = packet.copyOfRange(1, packet.size)
-        // Se decodifica segun el byte de CADA paquete. Codec desconocido o danado: se descarta (nunca como PCM).
-        val bytes: ByteArray = when (codecByte) {
-            CodecId.PCM -> if (payload.size % 2 == 0) payload else return
-            CodecId.ADPCM -> adpcmDecoder.decode(payload) ?: return
-            CodecId.OPUS -> opusDecoderFor(peerId)?.decode(payload) ?: return
-            else -> return
-        }
-        if (bytes.size < 2) return
+        val bytes = receiver.decode(peerId, packet) ?: return
         val q = peerQueues.getOrPut(peerId) { java.util.concurrent.ConcurrentLinkedQueue() }
         // La rafaga de pre-roll del VAD (hasta 11 tramas seguidas) debe entrar entera:
         // el tope es MAX_QUEUE_BLOCKS y solo se descarta lo viejo si lo supera.

@@ -171,6 +171,30 @@ class BridgeController(context: Context) {
     private val sessionReceivedRaw = java.util.concurrent.atomic.AtomicLong()
     private val listenMode = ListenMode()
     private var lastInternetPresenceAt = 0L
+    // --- Diagnostico de codec (se refresca con el ciclo de 1 s) ---
+    /** "Envias: Opus · 55 B/trama" (o "Envias: nada aun"). */
+    var sentCodecText by mutableStateOf("Envias: nada aun")
+        private set
+    /** Por emisor: codec recibido, tramas decodificadas y fallos. */
+    var riderCodecStats by mutableStateOf(listOf<Pair<String, com.motobridge.android.audio.CodecStats>>())
+        private set
+    /** Avisos visibles: rider con codec desconocido para este telefono; Opus recibido sin decodificador en este equipo. */
+    var codecWarnings by mutableStateOf(listOf<String>())
+        private set
+    private fun refreshCodecDiagnostics() {
+        val id = audio.lastSentCodecId
+        val text = if (id < 0) "Envias: nada aun"
+            else "Envias: ${com.motobridge.android.audio.CodecNames.of(id)} · ${audio.lastSentFrameBytes} B/trama"
+        if (sentCodecText != text) sentCodecText = text
+        val snap = audio.receiver.snapshot().map { (k, v) -> (if (k.startsWith("i:")) "internet " + k.drop(2) else k) to v }.sortedBy { it.first }
+        if (snap != riderCodecStats) riderCodecStats = snap
+        val warns = ArrayList<String>()
+        snap.filter { it.second.unknownCodec }.forEach {
+            warns.add("${it.first} manda un codec que este telefono no entiende (version vieja o mas nueva de la app). Su audio no se oye.")
+        }
+        if (audio.receiver.opusMissingHit) warns.add("Un rider manda Opus y este equipo no tiene decodificador Opus: su audio no se oye. Pidele PCM o ADPCM.")
+        if (warns != codecWarnings) codecWarnings = warns
+    }
     fun updateAudioCodec(choice: AudioCodecChoice) {
         audioCodec = choice
         prefs.edit().putString("audioCodec", choice.id).apply()
@@ -208,7 +232,7 @@ class BridgeController(context: Context) {
         if (autoMusicMode == on) return
         autoMusicMode = on
         prefs.edit().putBoolean("autoMusicMode", on).apply()
-        if (isRunning) { stop(); android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ start() }, 400) }
+        if (isRunning) { stop(); android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ gate.runIfActive { start() } }, 400) }
     }
 
     /** Destino de salida elegido manualmente: cascos (intercom) o bocinas (música). */
@@ -601,6 +625,7 @@ class BridgeController(context: Context) {
             riderAudioStats = rows
             rows.forEach { android.util.Log.i("BridgeController", "Audio por camino: ${it.name} local=${it.local} internet=${it.internet} duplicados=${it.duplicates}") }
         }
+        refreshCodecDiagnostics()
         if (sessionAudioBytesSent != sessionSentRaw.get()) sessionAudioBytesSent = sessionSentRaw.get()
         if (sessionAudioBytesReceived != sessionReceivedRaw.get()) sessionAudioBytesReceived = sessionReceivedRaw.get()
         val t = internetTransport
@@ -938,14 +963,30 @@ class BridgeController(context: Context) {
         rebuildTransportForName()
     }
 
-    /** Cierra el bridge, libera audio y termina la app (no gasta batería). */
-    fun shutdownAndExit() {
+    private val gate = com.motobridge.android.audio.ShutdownGate()
+    /** Boton de apagar: detiene TODO (NSD/UDP, internet, AudioRecord/AudioTrack, servicio en primer plano con sus
+     *  WakeLock/WifiLock, temporizadores) y evita que algo lo reinicie. Idempotente; funciona aunque el bridge ya estuviera parado. */
+    fun shutdown() {
+        gate.shutDown()
+        uiHandler.removeCallbacksAndMessages(null)   // pickup, reinicios diferidos, aplicar internet
         stop()
+        // Por si el bridge ya estaba detenido o stop() no llego a todo: cada paso es idempotente.
+        stopPresenceTimer(); stopFocusTimer()
+        remote.stop()
+        transport.stop()
+        applyInternetTransport()
+        audio.stop()
+        try { tts?.shutdown() } catch (_: Exception) {}
+        tts = null
+        BridgeService.stop(appContext)
+    }
+    /** Apaga todo y termina el proceso (comportamiento previo de "Cerrar"). */
+    fun shutdownAndExit() {
+        shutdown()
         android.os.Process.killProcess(android.os.Process.myPid())
     }
-
     fun start() {
-        if (isRunning) return
+        if (isRunning || gate.isShutDown) return
         isRunning = true
         checkNamePrompt(RiderNamePromptPolicy.Trigger.BRIDGE_START)  // recordatorio; no espera
         // Servicio en primer plano: mantiene audio y red vivos con la pantalla
